@@ -32,17 +32,12 @@ function somaDias(iso, n) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
-// Pró-labore: o lançamento automático (id prolabore_AAAA-MM) ou qualquer despesa cuja
-// categoria seja de pró-labore (o nome da categoria pode ter sido renomeado).
-export function ehProLabore(t) {
-  if (t.tipo !== "Despesa") return false;
-  if ((t.id || "").startsWith("prolabore_")) return true;
-  return /labore/i.test(t.categoria || "");
-}
+// Recebimento em dinheiro não gera nota e não entra no imposto.
+export const ehEmDinheiro = (t) => t.formaPagamento === "Dinheiro";
 
-// Base do INSS de um mês: soma de TODOS os pró-labores que vencem no mês (fixos ou variáveis).
-export function proLaboreTotalDoMes(list, mes) {
-  return list.filter((t) => ehProLabore(t) && mesDe(t.data) === mes).reduce((s, t) => s + num(t.valor), 0);
+// O INSS é lançado à mão: qualquer despesa na categoria INSS (ou os lançamentos "inss_" antigos).
+export function ehINSS(t) {
+  return t.tipo === "Despesa" && (/\binss\b/i.test(t.categoria || "") || (t.id || "").startsWith("inss_"));
 }
 
 // Retorna tudo que a tela Financeiro mostra para o mês selecionado.
@@ -51,7 +46,7 @@ export function proLaboreTotalDoMes(list, mes) {
 //  hoje           "AAAA-MM-DD"
 //  caixaHoje      saldo acumulado (já calculado pelo app)
 //  faturadoNotas  soma das notas emitidas no mês
-//  mediaDespesas6m, pctImposto, pctInss, pctReserva  parâmetros
+//  mediaDespesas6m, pctImposto, pctReserva  parâmetros
 //  reservaDoMes   quanto foi destinado à reserva no mês (pago)
 //  tipoRetiradaReserva  tipo de receita que não conta como faturamento
 export function calcularPainelFinanceiro({
@@ -62,7 +57,6 @@ export function calcularPainelFinanceiro({
   faturadoNotas,
   mediaDespesas6m,
   pctImposto,
-  pctInss,
   pctReserva,
   reservaDoMes,
 }) {
@@ -142,7 +136,7 @@ export function calcularPainelFinanceiro({
   });
   const limite7 = somaDias(hoje, 7);
   agenda
-    .filter((a) => a.sinal > 0 && !a.atrasado && a.data <= limite7 && !a.t.notaEmitida && a.t.tipoReceita !== "Retirada de Reserva")
+    .filter((a) => a.sinal > 0 && !a.atrasado && a.data <= limite7 && !a.t.notaEmitida && !ehEmDinheiro(a.t) && a.t.tipoReceita !== "Retirada de Reserva")
     .forEach((a) => {
       alertas.push({ id: "sem-nf-" + a.t.id, nivel: "pendencia", acao: "emitir-nota", transacaoId: a.t.id, titulo: (a.t.descricao || "Receita") + " sem NF", data: a.data, valor: a.valor, clienteId: a.t.clienteId });
     });
@@ -190,22 +184,21 @@ export function calcularPainelFinanceiro({
   // ----- Provisão para o mês seguinte -----
   const proxMes = proximoMes(mes);
   const simples = round2((faturadoNotas * num(pctImposto)) / 100);
-  const proLaboreTotal = proLaboreTotalDoMes(transacoes, mes);
-  const inss = round2((proLaboreTotal * num(pctInss)) / 100);
-  const fatorRMinimo = round2(faturadoNotas * 0.28);
+  // INSS: o que estiver lançado com vencimento no mês seguinte.
+  const lancamentosInss = transacoes.filter((t) => ehINSS(t) && mesDe(t.data) === proxMes);
+  const inss = round2(lancamentosInss.reduce((s, t) => s + num(t.valor), 0));
+  const emDinheiro = round2(receitas.filter(ehEmDinheiro).reduce((s, t) => s + num(t.valor), 0));
   const provisao = {
     mesSeguinte: proxMes,
     vencimento: proxMes + "-20",
+    vencimentoInss: lancamentosInss.map((t) => t.data).sort()[0] || "",
+    temInss: lancamentosInss.length > 0,
     faturadoNotas,
+    emDinheiro,
     pctImposto: num(pctImposto),
     simples,
-    pctInss: num(pctInss),
-    proLaboreTotal,
     inss,
     total: round2(simples + inss),
-    fatorRMinimo,
-    fatorROk: proLaboreTotal >= fatorRMinimo,
-    fatorRFalta: Math.max(0, round2(fatorRMinimo - proLaboreTotal)),
   };
 
   return {

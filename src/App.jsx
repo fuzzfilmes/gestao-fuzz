@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { statusEfetivoDoItem, unidadesDoTrabalho, urgenciaDaUnidade, getUrgencia, videoProgress, TONE_CLASS, ehNaoIniciado, statsDeProducao } from "./lib/trabalhos.js";
+import { statusEfetivoDoItem, unidadesDoTrabalho, urgenciaDaUnidade, getUrgencia, videoProgress, TONE_CLASS, ehNaoIniciado, statsDeProducao, comStatusCalculado, statusCalculado, mudarEntrega, finalizarDemanda } from "./lib/trabalhos.js";
 import { APP_CSS } from "./appStyle.js";
-import { MENU } from "./equipe/menu.js";
+import { MENU, FERRAMENTAS } from "./equipe/menu.js";
+import SinoAvisos from "./equipe/Sino.jsx";
+import Relatorios from "./relatorios/Relatorios.jsx";
+import Metas from "./relatorios/Metas.jsx";
 import { AlternarVisao, ListaClientes, CamposCliente } from "./equipe/Clientes.jsx";
 import { linkSeguro } from "./equipe/util.js";
 import EquipeAcessos from "./EquipeAcessos.jsx";
@@ -9,16 +12,16 @@ import Calendario from "./equipe/Calendario.jsx";
 import AvisosCronograma from "./equipe/Avisos.jsx";
 import Recados, { Recado, recadosNaoLidos } from "./equipe/Recados.jsx";
 import MateriaisCliente from "./equipe/MateriaisCliente.jsx";
-import Retorno from "./equipe/Retorno.jsx";
-import { AprovarProposta, RecusarProposta, EditarProposta } from "./PropostaModais.jsx";
+import ListaDemandas from "./demandas/ListaDemandas.jsx";
+import ModalDemanda from "./demandas/ModalDemanda.jsx";
+import { AprovarProposta, RecusarProposta, EditarProposta, AdiarFollowUp } from "./PropostaModais.jsx";
 import { FORMAS_PAGAMENTO, vinculosDaProposta } from "./lib/propostas.js";
 import Janela from "./equipe/Janela.jsx";
-import { calcularPainelFinanceiro, ehProLabore, proLaboreTotalDoMes, CATEGORIA_SEM } from "./lib/financeiro.js";
+import { calcularPainelFinanceiro, ehEmDinheiro, CATEGORIA_SEM } from "./lib/financeiro.js";
 import { Film, Users, Plus, Pencil, Trash2, X, AlertTriangle, Clock, CheckCircle2, PauseCircle, ExternalLink, Archive, FileText, Calculator, CheckCircle, DollarSign, Settings, LayoutGrid, ChevronLeft, ChevronRight, GripVertical, Target, Search, Bell, CreditCard, TrendingUp, Wallet, Eye, EyeOff, Camera, Image as ImageIcon, Home, Wrench, Package, LogOut, Download, Copy, Calendar, FileSignature, Filter, StickyNote, PiggyBank, MessageCircle, NotebookText, MoreHorizontal } from "lucide-react";
 import { PROPOSTA_HTML, CALCULADORA_HTML, CONTRATO_HTML } from "./embeddedTools.js";
 import { supabase } from "./lib/supabaseClient.js";
 import * as api from "./lib/api.js";
-import * as googleCal from "./lib/googleCalendar.js";
 import fuzzLogo from "./assets/fuzz-logo.png";
 
 let xlsxModulePromise = null;
@@ -53,28 +56,11 @@ function corDoStatusComMapa(mapa, tipo, valor) {
   const chave = tipo + ":" + valor;
   return (mapa && mapa[chave]) || DEFAULT_CORES_STATUS[chave] || "#8a8f98";
 }
-const DEFAULT_TIPOS = ["Produção Comercial", "Institucional", "Podcast", "Motion", "Outro"];
+const DEFAULT_TIPOS = ["Produção de Conteúdo", "Institucional", "Podcast", "Motion", "Outro"];
 const DEFAULT_TIPOS_RECEITA = ["Prestação de serviço", "Deslocamento", "Reembolso", "Outro"];
 const DEFAULT_PROCESSOS_CATEGORIAS = ["Mensagens padrão", "Dados de pagamento", "Termos de uso de imagem", "Captação", "Edição", "Treinamentos"];
 const PROCESSO_ARQUIVO_MAX_BYTES = 25 * 1024 * 1024;
 
-const TAB_LABELS = {
-  inicio: "Início",
-  clientes: "Clientes",
-  "propostas-lista": "Propostas",
-  demandas: "Demandas",
-  reunioes: "Reuniões",
-  kanban: "Kanban semanal",
-  financeiro: "Financeiro",
-  metas: "Metas",
-  relatorios: "Relatórios",
-  equipamentos: "Equipamentos",
-  processos: "Processos internos",
-  calculadora: "Calculadora",
-  propostas: "Gerador de Propostas",
-  contratos: "Gerador de Contratos",
-  config: "Configurações",
-};
 const RETENCAO_DIAS = 30;
 
 const CATEGORIA_DESPESA_RESERVA = "Reserva";
@@ -352,7 +338,7 @@ const CATEGORIA_IMPOSTO = "Impostos e Tributos";
 const IMPOSTO_AUTO_DESDE = "2026-10";
 
 function receitaFaturada(t) {
-  return t.tipo === "Receita" && t.tipoReceita !== TIPO_RECEITA_RETIRADA_RESERVA && !!t.notaEmitida && !!t.dataNotaEmitida;
+  return t.tipo === "Receita" && t.tipoReceita !== TIPO_RECEITA_RETIRADA_RESERVA && !ehEmDinheiro(t) && !!t.notaEmitida && !!t.dataNotaEmitida;
 }
 
 function faturadoDoMes(list, mes) {
@@ -365,46 +351,12 @@ function vencimentoTributosDoMes(mes) {
   return addMonthsISO(mes, 1) + "-20";
 }
 
-function ehDespesaTributoAutomatica(t) {
-  return t.tipo === "Despesa" && (t.id.startsWith("imposto_") || t.id.startsWith("inss_"));
-}
-
-// Mantém em dia as despesas automáticas: o INSS do pró-labore vence dia 20 do mês seguinte e o
-// imposto de cada mês de nota (a partir de IMPOSTO_AUTO_DESDE) é % x notas emitidas, vencendo dia 20
-// do mês seguinte. Despesas já pagas nunca são alteradas. Idempotente: sem mudança, devolve a mesma lista.
-function reconciliarAutomaticos(list, pctImposto, pctInss) {
+// Mantém em dia a única despesa automática: o imposto de cada mês de nota (a partir de
+// IMPOSTO_AUTO_DESDE) é % x notas emitidas, vencendo dia 20 do mês seguinte. O INSS é lançado à
+// mão e o painel nunca mexe nele. Despesas já pagas nunca são alteradas. Idempotente.
+function reconciliarAutomaticos(list, pctImposto) {
   let mudou = false;
-  let out = list.map((t) => {
-    if (t.tipo !== "Despesa" || !t.id.startsWith("inss_") || t.statusPagamento === "Pago") return t;
-    const data = vencimentoTributosDoMes(t.id.slice(5));
-    if (t.data === data) return t;
-    mudou = true;
-    return { ...t, data };
-  });
-  const pctI = parseFloat(pctInss) || 0;
-  // A base do INSS é a soma de TODOS os pró-labores que vencem no mês (fixos ou variáveis).
-  const mesesProLabore = new Set(out.filter(ehProLabore).map((t) => mesRef(t.data)).filter((m) => m >= IMPOSTO_AUTO_DESDE));
-  mesesProLabore.forEach((mes) => {
-    const id = "inss_" + mes;
-    const existente = out.find((t) => t.id === id);
-    if (existente && existente.statusPagamento === "Pago") return;
-    const valor = Math.round(proLaboreTotalDoMes(out, mes) * pctI) / 100;
-    if (valor <= 0) {
-      if (existente) {
-        out = out.filter((t) => t.id !== id);
-        mudou = true;
-      }
-      return;
-    }
-    const dados = { descricao: "INSS " + mesLabel(mes), categoria: "INSS", natureza: "Fixa", valor: String(valor), data: vencimentoTributosDoMes(mes) };
-    if (!existente) {
-      out = [{ ...emptyTransacao("Despesa"), id, ...dados, statusPagamento: "Pendente" }, ...out];
-      mudou = true;
-    } else if (existente.data !== dados.data || Math.abs((parseFloat(existente.valor) || 0) - valor) > 0.001) {
-      out = out.map((t) => (t.id === id ? { ...t, ...dados } : t));
-      mudou = true;
-    }
-  });
+  let out = list;
   const pct = parseFloat(pctImposto) || 0;
   const meses = new Set(
     out.filter(receitaFaturada).map((t) => mesRef(t.dataNotaEmitida)).filter((m) => m >= IMPOSTO_AUTO_DESDE)
@@ -440,13 +392,16 @@ function reconciliarAutomaticos(list, pctImposto, pctInss) {
   return { list: mudou ? out : list, mudou };
 }
 
-function demandaPeso(d) {
-  return d.itens && d.itens.length > 0 ? d.itens.length : 1;
-}
-
-function corStatusVideo(v, coresStatus) {
-  if (v.status === "Não iniciado") return null;
-  return corDoStatusComMapa(coresStatus, "video", v.status);
+// Entregas (por vídeo) de um mês: as que vencem nele e as concluídas nele.
+function entregasDoMesPorVideo(demandas, mes) {
+  const lista = [];
+  demandas.forEach((d) => {
+    unidadesDoTrabalho(d).forEach((u) => {
+      const concluida = u.status === "Finalizada" && mesRef(u.conclusao) === mes;
+      if (concluida || mesRef(u.prazo) === mes) lista.push({ demanda: d, prazo: u.prazo, conclusao: u.conclusao, concluida });
+    });
+  });
+  return lista;
 }
 
 function linkWhatsApp(telefone) {
@@ -457,7 +412,6 @@ function linkWhatsApp(telefone) {
 }
 
 const FOLLOWUP_DIAS = 7;
-const MESES_RESERVA_IDEAL = 6;
 
 function diasDesde(dataISO) {
   if (!dataISO) return 0;
@@ -467,7 +421,10 @@ function diasDesde(dataISO) {
 }
 
 function precisaFollowUp(p) {
-  return p.status === "Pendente" && diasDesde(p.dataGeracao) >= FOLLOWUP_DIAS;
+  if (p.status !== "Pendente") return false;
+  // Com retorno previsto, o aviso espera a data combinada.
+  if (p.retornoPrevisto) return todayISO() >= p.retornoPrevisto;
+  return diasDesde(p.dataGeracao) >= FOLLOWUP_DIAS;
 }
 
 function StatsCarousel({ panels }) {
@@ -588,135 +545,6 @@ function FilterMenu({ id, openId, setOpenId, activeCount = 0, align = "left", ch
 }
 
 
-function GoalGauge({ pct, size = 128, label, sublabel }) {
-  const stroke = 11;
-  const r = size / 2 - stroke;
-  const circumference = 2 * Math.PI * r;
-  const clamped = Math.max(0, Math.min(100, pct));
-  const offset = circumference * (1 - clamped / 100);
-  const over = pct >= 100;
-  return (
-    <div className="gauge-wrap">
-      <svg width={size} height={size} viewBox={"0 0 " + size + " " + size}>
-        <circle cx={size / 2} cy={size / 2} r={r} className="gauge-track" fill="none" strokeWidth={stroke} />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          className={"gauge-fill" + (over ? " over" : "")}
-          fill="none"
-          strokeWidth={stroke}
-          strokeDasharray={circumference}
-          strokeDashoffset={offset}
-          strokeLinecap="round"
-          transform={"rotate(-90 " + size / 2 + " " + size / 2 + ")"}
-        />
-        <text x="50%" y="47%" textAnchor="middle" dy="0.35em" className="gauge-pct">{pct.toFixed(0)}%</text>
-        {sublabel && <text x="50%" y="66%" textAnchor="middle" className="gauge-sublabel">{sublabel}</text>}
-      </svg>
-      {label && <div className="gauge-label">{label}</div>}
-    </div>
-  );
-}
-
-function FinanceChart({ data }) {
-  const width = 680;
-  const height = 320;
-  const padding = { top: 24, right: 16, bottom: 34, left: 60 };
-  const chartW = width - padding.left - padding.right;
-  const chartH = height - padding.top - padding.bottom;
-  const n = Math.max(data.length, 1);
-  const groupW = chartW / n;
-  const barGap = 4;
-  const barW = Math.min(30, (groupW - barGap * 4) / 3);
-
-  const allVals = data.flatMap((d) => [d.faturado, d.totalDespesas, d.meta || 0, d.margem]);
-  const maxVal = Math.max(1, ...allVals);
-  const minVal = Math.min(0, ...allVals);
-  const range = maxVal - minVal || 1;
-  const scaleY = (v) => padding.top + chartH - ((v - minVal) / range) * chartH;
-  const zeroY = scaleY(0);
-
-  const fmtK = (v) => {
-    if (Math.abs(v) >= 1000) return (v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "k";
-    return v.toLocaleString("pt-BR", { maximumFractionDigits: 0 });
-  };
-
-  const ticks = 4;
-  const tickVals = Array.from({ length: ticks + 1 }, (_, i) => minVal + (range * i) / ticks);
-
-  return (
-    <svg viewBox={"0 0 " + width + " " + height} className="finance-chart-svg" preserveAspectRatio="xMidYMid meet">
-      {tickVals.map((v, i) => (
-        <g key={i}>
-          <line x1={padding.left} x2={width - padding.right} y1={scaleY(v)} y2={scaleY(v)} className="chart-gridline" />
-          <text x={padding.left - 8} y={scaleY(v) + 3} textAnchor="end" className="chart-axis-label">{fmtK(v)}</text>
-        </g>
-      ))}
-      <line x1={padding.left} x2={width - padding.right} y1={zeroY} y2={zeroY} className="chart-zeroline" />
-
-      {data.map((d, i) => {
-        const gx = padding.left + groupW * i;
-        const cx = gx + groupW / 2;
-        const x1 = cx - barW * 1.5 - barGap;
-        const x2 = cx - barW / 2;
-        const x3 = cx + barW / 2 + barGap;
-        const margemPositiva = d.margem >= 0;
-        return (
-          <g key={d.mes}>
-            {d.meta > 0 && (
-              <line
-                x1={x1 - 2} x2={x3 + barW + 2} y1={scaleY(d.meta)} y2={scaleY(d.meta)}
-                className="chart-tick-meta"
-              >
-                <title>{"Meta " + mesLabel(d.mes) + ": R$ " + d.meta.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</title>
-              </line>
-            )}
-            <rect
-              x={x1} y={Math.min(scaleY(d.faturado), zeroY)} width={barW}
-              height={Math.max(1, Math.abs(zeroY - scaleY(d.faturado)))}
-              className="chart-bar-receita" rx="2"
-            >
-              <title>{"Faturado " + mesLabel(d.mes) + ": R$ " + d.faturado.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</title>
-            </rect>
-            <rect
-              x={x2} y={Math.min(scaleY(d.totalDespesas), zeroY)} width={barW}
-              height={Math.max(1, Math.abs(zeroY - scaleY(d.totalDespesas)))}
-              className="chart-bar-despesa" rx="2"
-            >
-              <title>{"Despesas " + mesLabel(d.mes) + ": R$ " + d.totalDespesas.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</title>
-            </rect>
-            <rect
-              x={x3} y={Math.min(scaleY(d.margem), zeroY)} width={barW}
-              height={Math.max(1, Math.abs(zeroY - scaleY(d.margem)))}
-              className={"chart-bar-margem" + (margemPositiva ? "" : " negativa")} rx="2"
-            >
-              <title>{"Margem " + mesLabel(d.mes) + ": R$ " + d.margem.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</title>
-            </rect>
-            <text x={cx} y={height - padding.bottom + 20} textAnchor="middle" className="chart-axis-label">{mesLabel(d.mes)}</text>
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-function ReportSection({ title, subtitle, defaultOpen, children }) {
-  const [open, setOpen] = useState(!!defaultOpen);
-  return (
-    <div className="report-section">
-      <button className="report-section-head" onClick={() => setOpen(!open)}>
-        <span className="report-section-titles">
-          <span className="report-section-title">{title}</span>
-          {subtitle && <span className="report-section-subtitle">{subtitle}</span>}
-        </span>
-        <ChevronRight size={16} className={"report-section-chevron" + (open ? " open" : "")} />
-      </button>
-      {open && <div className="report-section-body">{children}</div>}
-    </div>
-  );
-}
-
 function isImagemArquivo(nome) {
   return /\.(png|jpe?g|gif|webp|svg)$/i.test(nome || "");
 }
@@ -741,260 +569,6 @@ function ProcessoImagePreview({ doc, cache }) {
   }, [doc.id, doc.arquivoPath]);
   if (!url) return <div className="processo-img-loading">Carregando imagem…</div>;
   return <img src={url} alt={doc.titulo} className="processo-img-preview" />;
-}
-
-function buildMonthGrid(mesISO) {
-  const firstOfMonth = mesISO + "-01";
-  const firstWeekday = new Date(firstOfMonth + "T00:00:00").getDay();
-  const gridStart = addDaysISO(firstOfMonth, -firstWeekday);
-  const [y, m] = mesISO.split("-").map(Number);
-  const totalDiasMes = new Date(y, m, 0).getDate();
-  const lastOfMonth = mesISO + "-" + String(totalDiasMes).padStart(2, "0");
-  const lastWeekday = new Date(lastOfMonth + "T00:00:00").getDay();
-  const gridEnd = addDaysISO(lastOfMonth, 6 - lastWeekday);
-  const dias = [];
-  let cursor = gridStart;
-  while (cursor <= gridEnd) {
-    dias.push(cursor);
-    cursor = addDaysISO(cursor, 1);
-  }
-  return dias;
-}
-
-function AgendaBoard({ token, calendarId, onTokenExpired }) {
-  const [modo, setModo] = useState("semana");
-  const [weekAnchor, setWeekAnchor] = useState(todayISO());
-  const [monthAnchorAgenda, setMonthAnchorAgenda] = useState(mesRef(todayISO()));
-  const [eventos, setEventos] = useState([]);
-  const [loadingEventos, setLoadingEventos] = useState(false);
-  const [eventoForm, setEventoForm] = useState(null);
-  const [confirmDeleteEvento, setConfirmDeleteEvento] = useState(null);
-  const [erro, setErro] = useState("");
-
-  const sunday = sundayOfWeek(weekAnchor);
-  const weekDates = useMemo(() => Array.from({ length: 7 }, (_, i) => addDaysISO(sunday, i)), [sunday]);
-  const monthDates = useMemo(() => buildMonthGrid(monthAnchorAgenda), [monthAnchorAgenda]);
-  const visibleDates = modo === "semana" ? weekDates : monthDates;
-  const today = todayISO();
-
-  const eventosPorDia = useMemo(() => {
-    const map = new Map();
-    for (const ev of eventos) {
-      const d = (ev.start?.dateTime || ev.start?.date || "").slice(0, 10);
-      if (!map.has(d)) map.set(d, []);
-      map.get(d).push(ev);
-    }
-    for (const arr of map.values()) arr.sort((a, b) => (a.start?.dateTime || "").localeCompare(b.start?.dateTime || ""));
-    return map;
-  }, [eventos]);
-
-  async function carregarEventos(datas) {
-    if (!token || !calendarId || !datas.length) return;
-    setLoadingEventos(true);
-    setErro("");
-    try {
-      const timeMin = new Date(datas[0] + "T00:00:00").toISOString();
-      const timeMax = new Date(addDaysISO(datas[datas.length - 1], 1) + "T00:00:00").toISOString();
-      const items = await googleCal.listEvents(token, calendarId, timeMin, timeMax);
-      setEventos(items);
-    } catch (e) {
-      console.error("Falha ao carregar eventos", e);
-      if (e.status === 401) onTokenExpired();
-      else setErro(e.message || "Falha ao carregar eventos do Google Agenda.");
-    } finally {
-      setLoadingEventos(false);
-    }
-  }
-
-  useEffect(() => {
-    carregarEventos(visibleDates);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, calendarId, modo, sunday, monthAnchorAgenda]);
-
-  async function salvarEvento(form) {
-    try {
-      const body = googleCal.formToGoogleEvent(form);
-      if (form.id) await googleCal.updateEvent(token, calendarId, form.id, body);
-      else await googleCal.createEvent(token, calendarId, body);
-      setEventoForm(null);
-      carregarEventos(visibleDates);
-    } catch (e) {
-      console.error("Falha ao salvar compromisso", e);
-      if (e.status === 401) onTokenExpired();
-      else setErro(e.message || "Falha ao salvar compromisso.");
-    }
-  }
-
-  async function excluirEvento(id) {
-    try {
-      await googleCal.deleteEvent(token, calendarId, id);
-      setConfirmDeleteEvento(null);
-      carregarEventos(visibleDates);
-    } catch (e) {
-      console.error("Falha ao excluir compromisso", e);
-      if (e.status === 401) onTokenExpired();
-      else setErro(e.message || "Falha ao excluir compromisso.");
-    }
-  }
-
-  function novoEventoEm(date) {
-    setEventoForm({ titulo: "", data: date, horaInicio: "09:00", horaFim: "10:00", local: "", descricao: "" });
-  }
-
-  function irParaAnterior() {
-    if (modo === "semana") setWeekAnchor(addDaysISO(sunday, -7));
-    else setMonthAnchorAgenda(addMonthsISO(monthAnchorAgenda, -1));
-  }
-  function irParaProximo() {
-    if (modo === "semana") setWeekAnchor(addDaysISO(sunday, 7));
-    else setMonthAnchorAgenda(addMonthsISO(monthAnchorAgenda, 1));
-  }
-  function irParaHoje() {
-    setWeekAnchor(today);
-    setMonthAnchorAgenda(mesRef(today));
-  }
-
-  return (
-    <div className="kanban">
-      <div className="kanban-header">
-        <button className="icon-btn" onClick={irParaAnterior}><ChevronLeft size={14} /></button>
-        <div className="kanban-range">
-          {modo === "semana" ? fmtDiaMes(weekDates[0]) + " — " + fmtDiaMes(weekDates[6]) : mesLabel(monthAnchorAgenda)}
-        </div>
-        <button className="icon-btn" onClick={irParaProximo}><ChevronRight size={14} /></button>
-        <button className="btn-ghost kanban-today-btn" onClick={irParaHoje}>Hoje</button>
-        <div className="agenda-modo-toggle">
-          <button className={"btn-ghost" + (modo === "semana" ? " active" : "")} onClick={() => setModo("semana")}>Semana</button>
-          <button className={"btn-ghost" + (modo === "mes" ? " active" : "")} onClick={() => setModo("mes")}>Mês</button>
-        </div>
-        {loadingEventos && <span className="lock-note" style={{ marginLeft: 10 }}>Carregando…</span>}
-      </div>
-      {erro && <div className="empty" style={{ color: "var(--red)" }}>{erro}</div>}
-
-      {modo === "semana" ? (
-        <div className="kanban-board">
-          {weekDates.map((date, i) => {
-            const dayEventos = eventosPorDia.get(date) || [];
-            const isToday = date === today;
-            return (
-              <div key={date} className={"kanban-col" + (isToday ? " today" : "")}>
-                <div className="kanban-col-header">
-                  <span className="kanban-col-day">{DAY_LABELS_SHORT[i]}</span>
-                  <span className="kanban-col-date">{fmtDiaMes(date)}</span>
-                </div>
-                <div className="kanban-col-body">
-                  {dayEventos.map((ev) => {
-                    const horaIni = (ev.start?.dateTime || "").slice(11, 16);
-                    return (
-                      <div key={ev.id} className="kanban-card" onClick={() => setEventoForm(googleCal.googleEventToForm(ev))}>
-                        <span className="kanban-card-title">
-                          {horaIni && <span className="mono" style={{ marginRight: 6, fontSize: 11, color: "var(--text-dim)" }}>{horaIni}</span>}
-                          {ev.summary || "(sem título)"}
-                        </span>
-                        <button className="kanban-card-del" onClick={(e) => { e.stopPropagation(); setConfirmDeleteEvento(ev); }}>
-                          <X size={12} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                  <button className="kanban-add-btn" onClick={() => novoEventoEm(date)}>
-                    <Plus size={12} /> adicionar
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="agenda-month-grid">
-          {DAY_LABELS_SHORT.map((d) => (
-            <div key={d} className="agenda-month-weekday">{d}</div>
-          ))}
-          {monthDates.map((date) => {
-            const inMonth = date.slice(0, 7) === monthAnchorAgenda;
-            const dayEventos = eventosPorDia.get(date) || [];
-            const isToday = date === today;
-            const visiveis = dayEventos.slice(0, 3);
-            return (
-              <div
-                key={date}
-                className={"agenda-month-day" + (inMonth ? "" : " outside") + (isToday ? " today" : "")}
-                onClick={() => novoEventoEm(date)}
-              >
-                <div className="agenda-month-day-num">{Number(date.slice(8, 10))}</div>
-                {visiveis.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="agenda-month-event-chip"
-                    onClick={(e) => { e.stopPropagation(); setEventoForm(googleCal.googleEventToForm(ev)); }}
-                  >
-                    {ev.summary || "(sem título)"}
-                  </div>
-                ))}
-                {dayEventos.length > 3 && <div className="agenda-month-more">+{dayEventos.length - 3} mais</div>}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {eventoForm && (
-        <div className="overlay" onClick={() => setEventoForm(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>
-              {eventoForm.id ? "Editar compromisso" : "Novo compromisso"}
-              <X size={18} style={{ cursor: "pointer" }} onClick={() => setEventoForm(null)} />
-            </h3>
-            <div className="field">
-              <label>Título</label>
-              <input value={eventoForm.titulo} onChange={(e) => setEventoForm({ ...eventoForm, titulo: e.target.value })} />
-            </div>
-            <div className="field">
-              <label>Data</label>
-              <input type="date" value={eventoForm.data} onChange={(e) => setEventoForm({ ...eventoForm, data: e.target.value })} />
-            </div>
-            <div className="grid2">
-              <div className="field">
-                <label>Início</label>
-                <input type="time" value={eventoForm.horaInicio} onChange={(e) => setEventoForm({ ...eventoForm, horaInicio: e.target.value })} />
-              </div>
-              <div className="field">
-                <label>Fim</label>
-                <input type="time" value={eventoForm.horaFim} onChange={(e) => setEventoForm({ ...eventoForm, horaFim: e.target.value })} />
-              </div>
-            </div>
-            <div className="field">
-              <label>Local</label>
-              <input value={eventoForm.local} onChange={(e) => setEventoForm({ ...eventoForm, local: e.target.value })} />
-            </div>
-            <div className="field">
-              <label>Descrição</label>
-              <textarea value={eventoForm.descricao} onChange={(e) => setEventoForm({ ...eventoForm, descricao: e.target.value })} />
-            </div>
-            <div className="modal-actions">
-              <button className="btn-ghost" onClick={() => setEventoForm(null)}>Cancelar</button>
-              <button className="btn-primary" style={{ marginLeft: 0 }} onClick={() => salvarEvento(eventoForm)}>Salvar</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmDeleteEvento && (
-        <div className="overlay" onClick={() => setConfirmDeleteEvento(null)}>
-          <div className="modal" style={{ width: 380 }} onClick={(e) => e.stopPropagation()}>
-            <h3>Excluir compromisso <AlertTriangle size={18} color="var(--red)" /></h3>
-            <p style={{ fontSize: 13.5, color: "var(--text-dim)" }}>
-              Tem certeza que quer excluir "{confirmDeleteEvento.summary || "sem título"}"? Essa ação não pode ser desfeita.
-            </p>
-            <div className="modal-actions">
-              <button className="btn-ghost" onClick={() => setConfirmDeleteEvento(null)}>Cancelar</button>
-              <button className="btn-danger" onClick={() => excluirEvento(confirmDeleteEvento.id)}>Excluir</button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 function KanbanBoard({ tasks, clients, onAdd, onToggle, onDelete, onMove, onUpdate }) {
@@ -1258,36 +832,6 @@ function KanbanBoard({ tasks, clients, onAdd, onToggle, onDelete, onMove, onUpda
   );
 }
 
-const GOOGLE_TOKEN_STORAGE_KEY = "fuzz_google_token";
-
-function loadStoredGoogleToken() {
-  try {
-    const raw = sessionStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed.accessToken || !parsed.expiresAt || parsed.expiresAt <= Date.now()) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function saveStoredGoogleToken(accessToken, expiresAt) {
-  try {
-    sessionStorage.setItem(GOOGLE_TOKEN_STORAGE_KEY, JSON.stringify({ accessToken, expiresAt }));
-  } catch {
-    // sessionStorage indisponível (ex: modo privado) — segue só em memória
-  }
-}
-
-function clearStoredGoogleToken() {
-  try {
-    sessionStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
-  } catch {
-    // ignora
-  }
-}
-
 export default function App() {
   const [tab, setTab] = useState("inicio");
   const [loading, setLoading] = useState(true);
@@ -1305,21 +849,13 @@ export default function App() {
   const [kanbanTasks, setKanbanTasks] = useState([]);
   const [quickNoteInput, setQuickNoteInput] = useState("");
   const [demandForm, setDemandForm] = useState(null);
+  const [demandaAFinalizar, setDemandaAFinalizar] = useState(null);
   const [clientForm, setClientForm] = useState(null);
   const [capaUploading, setCapaUploading] = useState(false);
   const [transacaoForm, setTransacaoForm] = useState(null);
   const [retiradaReservaForm, setRetiradaReservaForm] = useState(null);
   const [notaReuniaoForm, setNotaReuniaoForm] = useState(null);
-  const [notaReuniaoFiltroCliente, setNotaReuniaoFiltroCliente] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(null);
-  const [filterCliente, setFilterCliente] = useState("");
-  const [demandTipoFilter, setDemandTipoFilter] = useState("");
-  const [demandStatusFilter, setDemandStatusFilter] = useState("");
-  const [demandDataInicio, setDemandDataInicio] = useState("");
-  const [demandDataFim, setDemandDataFim] = useState("");
-  const [draggedDemandId, setDraggedDemandId] = useState(null);
-  const [demandSortKey, setDemandSortKey] = useState(null);
-  const [demandSortDir, setDemandSortDir] = useState("asc");
   const [proposalClienteFilter, setProposalClienteFilter] = useState("");
   const [proposalStatusFilter, setProposalStatusFilter] = useState("Pendente");
   const [proposalValorSort, setProposalValorSort] = useState(null);
@@ -1327,14 +863,6 @@ export default function App() {
   const [clientViewInfo, setClientViewInfo] = useState(null);
   const [clientArquivos, setClientArquivos] = useState([]);
   const [mostrarClientesRascunho, setMostrarClientesRascunho] = useState(false);
-  const [expandedDemands, setExpandedDemands] = useState(() => new Set());
-  const [mostrarFinalizadas, setMostrarFinalizadas] = useState(false);
-  const [draggedVideoId, setDraggedVideoId] = useState(null);
-  const [mostrarVideosAprovados, setMostrarVideosAprovados] = useState(false);
-  const [relatorioMes, setRelatorioMes] = useState(() => mesRef(todayISO()));
-  const [relatorioEntregasAberto, setRelatorioEntregasAberto] = useState(false);
-  const [relatorioDemandaClienteFiltro, setRelatorioDemandaClienteFiltro] = useState("");
-  const [relatorioDemandaTipoFiltro, setRelatorioDemandaTipoFiltro] = useState("");
   const [financeClienteFilter, setFinanceClienteFilter] = useState("");
   const [despesasPagasOcultas, setDespesasPagasOcultas] = useState(() => {
     try { return localStorage.getItem("fin_despesas_pagas_ocultas") === "1"; } catch { return false; }
@@ -1355,14 +883,12 @@ export default function App() {
   parametrosFinanceirosRef.current = parametrosFinanceiros;
   const [pctImpostoInput, setPctImpostoInput] = useState("");
   const [pctReservaInput, setPctReservaInput] = useState("");
-  const [pctInssInput, setPctInssInput] = useState("");
   const [proLaborePorMes, setProLaborePorMes] = useState({});
   const [proLaboreMesInput, setProLaboreMesInput] = useState("");
 
   useEffect(() => {
     setPctImpostoInput(parametrosFinanceiros.pctImposto ? String(parametrosFinanceiros.pctImposto) : "");
     setPctReservaInput(parametrosFinanceiros.pctReserva ? String(parametrosFinanceiros.pctReserva) : "");
-    setPctInssInput(parametrosFinanceiros.pctInss != null ? String(parametrosFinanceiros.pctInss) : "");
   }, [parametrosFinanceiros]);
 
   useEffect(() => {
@@ -1449,15 +975,8 @@ export default function App() {
   const [processoFiltroCategoria, setProcessoFiltroCategoria] = useState("");
   const processoPreviewUrls = useRef(new Map());
   const processoFileInputRef = useRef(null);
-  const [googleToken, setGoogleToken] = useState(() => loadStoredGoogleToken()?.accessToken || null);
-  const [googleCalendarId, setGoogleCalendarId] = useState(() => (loadStoredGoogleToken() ? "primary" : ""));
-  const [googleConectando, setGoogleConectando] = useState(false);
-  const [googleErro, setGoogleErro] = useState("");
-  const [googleEventosHoje, setGoogleEventosHoje] = useState([]);
-  const [googleEventosHojeCarregando, setGoogleEventosHojeCarregando] = useState(false);
   const contratoImportPendenteRef = useRef(null);
 
-  const [search, setSearch] = useState("");
   const [toast, setToast] = useState(null);
   const clientsRef = useRef(clients);
   const demandsRef = useRef(demands);
@@ -1470,6 +989,8 @@ export default function App() {
   demandsRef.current = demands;
   const salvandoDemandas = useRef(0);
   const propostaParaReabrirRef = useRef(null);
+  const tiposProducaoRef = useRef(tiposProducao);
+  tiposProducaoRef.current = tiposProducao;
   const [propostaModal, setPropostaModal] = useState(null); // { tipo: 'aprovar'|'recusar'|'editar', id }
   const demandFormAberto = useRef(false);
   proposalsRef.current = proposals;
@@ -1556,6 +1077,7 @@ export default function App() {
               payload: {
                 proximoNumero: computeProximoNumeroProposta(),
                 clientes: clientsRef.current,
+                tipos: tiposProducaoRef.current,
                 editar: propostaParaReabrirRef.current,
               },
             },
@@ -1702,12 +1224,14 @@ export default function App() {
           );
           if (ev.source) ev.source.postMessage({ type: "fuzz:proposta-salva", payload: { id: proposta.id } }, "*");
 
+          const repetida = proposalsRef.current.find((x) => x.id !== proposta.id && x.numero && x.numero === proposta.numero);
           setToast(
-            existente
+            (repetida ? "Atenção: o nº " + proposta.numero + " já é usado na proposta de " + repetida.clienteNome + ". " : "") +
+            (existente
               ? "Proposta nº " + p.numero + " atualizada." + (existente.status === "Confirmada" ? " A demanda e as receitas já criadas não mudam sozinhas." : "")
-              : (match ? "Cliente atualizado" : "Cliente criado") + ": " + nomeCliente + " · proposta nº " + p.numero + " adicionada em Propostas."
+              : (match ? "Cliente atualizado" : "Cliente criado") + ": " + nomeCliente + " · proposta nº " + p.numero + " adicionada em Propostas.")
           );
-          setTimeout(() => setToast(null), 6000);
+          setTimeout(() => setToast(null), repetida ? 12000 : 6000);
         } catch (e) {
           console.error("Falha ao salvar cliente/proposta do Gerador", e);
           setToast("Não consegui salvar a proposta no painel: " + (e?.message || e?.error_description || JSON.stringify(e)));
@@ -1819,6 +1343,16 @@ export default function App() {
     persistProposals(proposalsRef.current.map((p) => (p.id === prop.id ? prop : p)));
   }
 
+  function adiarFollowUp(prop, data) {
+    setPropostaModal(null);
+    persistProposals(proposalsRef.current.map((p) => (p.id === prop.id ? { ...p, retornoPrevisto: data } : p)));
+  }
+
+  function abrirGeradorNovo() {
+    propostaParaReabrirRef.current = null;
+    setTab("propostas");
+  }
+
   function reabrirProposta(prop) {
     propostaParaReabrirRef.current = { id: prop.id, dados: prop.dados };
     setPropostaModal(null);
@@ -1846,7 +1380,7 @@ export default function App() {
 
   async function persistTransacoes(listaOriginal) {
     const prev = transacoesRef.current;
-    const { list } = reconciliarAutomaticos(listaOriginal, parametrosFinanceirosRef.current.pctImposto, parametrosFinanceirosRef.current.pctInss);
+    const { list } = reconciliarAutomaticos(listaOriginal, parametrosFinanceirosRef.current.pctImposto);
     setTransacoes(list);
     try {
       await api.syncTransacoes(prev, list);
@@ -1855,11 +1389,11 @@ export default function App() {
     }
   }
 
-  // Ao abrir o painel: acerta INSS/imposto automáticos que já existiam e garante a categoria do imposto.
+  // Ao abrir o painel: acerta o imposto automático e garante a categoria dele.
   useEffect(() => {
     if (loading) return;
     const pct = parametrosFinanceirosRef.current.pctImposto;
-    if (reconciliarAutomaticos(transacoesRef.current, pct, parametrosFinanceirosRef.current.pctInss).mudou) persistTransacoes(transacoesRef.current);
+    if (reconciliarAutomaticos(transacoesRef.current, pct).mudou) persistTransacoes(transacoesRef.current);
     if ((parseFloat(pct) || 0) > 0 && !tags.some((tg) => tg.nome === CATEGORIA_IMPOSTO)) createTag(CATEGORIA_IMPOSTO, "#D9A441");
   }, [loading]);
 
@@ -2025,7 +1559,7 @@ export default function App() {
     const merged = { ...parametrosFinanceirosRef.current, ...partial };
     parametrosFinanceirosRef.current = merged;
     setParametrosFinanceiros(merged);
-    if ("pctImposto" in partial || "pctInss" in partial) persistTransacoes(transacoesRef.current);
+    if ("pctImposto" in partial) persistTransacoes(transacoesRef.current);
     try {
       await api.setParametrosFinanceiros(merged);
     } catch (e) {
@@ -2047,20 +1581,20 @@ export default function App() {
     const valor = parseFloat(valorStr) || 0;
     persistProLaborePorMes({ ...proLaborePorMes, [mes]: valor });
     const idProLabore = "prolabore_" + mes;
-    const idInss = "inss_" + mes;
     let list = transacoesRef.current;
     if (valor <= 0) {
-      persistTransacoes(list.filter((t) => t.id !== idProLabore && t.id !== idInss));
+      persistTransacoes(list.filter((t) => t.id !== idProLabore));
       return;
     }
-    if (!tags.some((tg) => tg.nome === "Pró Labore")) createTag("Pró Labore", "#9B87C4");
-    if (!tags.some((tg) => tg.nome === "INSS")) createTag("INSS", "#E07BB5");
+    const categoriaExistente = tags.find((tg) => /labore/i.test(tg.nome))?.nome;
+    const categoriaProLabore = categoriaExistente || "Pró Labore";
+    if (!categoriaExistente) createTag(categoriaProLabore, "#9B87C4");
     const existenteProLabore = list.find((t) => t.id === idProLabore);
     const dadosProLabore = {
       ...emptyTransacao("Despesa"),
       id: idProLabore,
       descricao: "Pró-labore " + mesLabel(mes),
-      categoria: "Pró Labore",
+      categoria: existenteProLabore?.categoria || categoriaProLabore,
       natureza: "Fixa",
       valor: String(valor),
       data: mes + "-05",
@@ -2070,25 +1604,6 @@ export default function App() {
       ? list.map((t) => (t.id === idProLabore ? { ...t, ...dadosProLabore } : t))
       : [dadosProLabore, ...list];
 
-    const valorInss = (valor * (parseFloat(parametrosFinanceirosRef.current.pctInss) || 0)) / 100;
-    const existenteInss = list.find((t) => t.id === idInss);
-    if (valorInss <= 0) {
-      list = list.filter((t) => t.id !== idInss);
-    } else {
-      const dadosInss = {
-        ...emptyTransacao("Despesa"),
-        id: idInss,
-        descricao: "INSS " + mesLabel(mes),
-        categoria: "INSS",
-        natureza: "Fixa",
-        valor: String(valorInss),
-        data: vencimentoTributosDoMes(mes),
-        statusPagamento: existenteInss ? existenteInss.statusPagamento : "Pendente",
-      };
-      list = existenteInss
-        ? list.map((t) => (t.id === idInss ? { ...t, ...dadosInss } : t))
-        : [dadosInss, ...list];
-    }
     persistTransacoes(list);
   }
 
@@ -2332,35 +1847,22 @@ export default function App() {
     persistKanbanTasks(kanbanTasks.map((t) => (t.id === id ? { ...t, data: novaData } : t)));
   }
 
-  function toggleExpandDemand(id) {
-    setExpandedDemands((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  function trocarDemanda(demandId, mudar) {
+    persistDemands(demandsRef.current.map((d) => (d.id === demandId ? mudar(d) : d)));
   }
 
-  function updateVideoField(demandId, itemId, field, value) {
-    const list = demandsRef.current.map((d) => {
-      if (d.id !== demandId) return d;
-      const itens = (d.itens || []).map((it) => {
-        if (it.id !== itemId) return it;
-        const novo = { ...it, [field]: value };
-        if (field === "status") novo.dataConclusao = value === "Finalizada" ? it.dataConclusao || todayISO() : "";
-        return novo;
-      });
-      let atualizado = { ...d, itens };
-      if (field === "status" && (value === "Aguardando aprovação" || value === "Finalizada")) {
-        atualizado.dataEnvioAprovacao = atualizado.dataEnvioAprovacao || todayISO();
-      }
-      if (field === "status" && itens.length > 0 && itens.every((it) => it.status === "Finalizada") && atualizado.status !== "Finalizada") {
-        atualizado.status = "Finalizada";
-        atualizado.dataAprovacao = atualizado.dataAprovacao || todayISO();
-      }
-      return atualizado;
-    });
-    persistDemands(list);
+  // alvo = { demandaId, itemId, parte: "video" | "cortes" }
+  function mudarEntregaDaDemanda(alvo, campos) {
+    trocarDemanda(alvo.demandaId, (d) => mudarEntrega(d, alvo.itemId, alvo.parte, campos, todayISO()));
+  }
+
+  function pausarDemanda(demanda, pausar) {
+    trocarDemanda(demanda.id, (d) => ({ ...d, status: pausar ? "Standby" : statusCalculado(d) || "Em andamento" }));
+  }
+
+  function confirmarFinalizacao(demandId) {
+    setDemandaAFinalizar(null);
+    trocarDemanda(demandId, (d) => finalizarDemanda(d, todayISO()));
   }
 
   function updateDemandField(demandId, field, value) {
@@ -2378,8 +1880,13 @@ export default function App() {
     persistDemands(list);
   }
 
-  async function persistDemands(list) {
+  async function persistDemands(listaPedida) {
     const prev = demandsRef.current;
+    // Toda demanda alterada tem o status recalculado pelos vídeos (depois da migração 030).
+    const antes = new Map(prev.map((d) => [d.id, d]));
+    const list = prev.some((d) => d.temCortes !== undefined)
+      ? listaPedida.map((d) => (antes.get(d.id) === d ? d : comStatusCalculado(d, todayISO())))
+      : listaPedida;
     setDemands(list);
     salvandoDemandas.current += 1;
     try {
@@ -2557,17 +2064,6 @@ export default function App() {
       return { ...d, itens: itens.map((v, i) => ({ ...v, ordem: i })) };
     });
     persistDemands(list);
-  }
-
-  function toggleDemandSort(key) {
-    if (demandSortKey !== key) {
-      setDemandSortKey(key);
-      setDemandSortDir("asc");
-    } else if (demandSortDir === "asc") {
-      setDemandSortDir("desc");
-    } else {
-      setDemandSortKey(null);
-    }
   }
 
   function saveClient(c) {
@@ -2775,89 +2271,10 @@ export default function App() {
     setTimeout(() => setToast(null), 3000);
   }
 
-  async function conectarGoogleAgenda() {
-    setGoogleErro("");
-    setGoogleConectando(true);
-    try {
-      const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-      if (!clientId) throw new Error("Integração com Google Agenda não configurada (falta VITE_GOOGLE_CLIENT_ID).");
-      const { accessToken, expiresIn } = await googleCal.requestGoogleToken(clientId);
-      const expiresAt = Date.now() + expiresIn * 1000 - 60000;
-      saveStoredGoogleToken(accessToken, expiresAt);
-      setGoogleToken(accessToken);
-      setGoogleCalendarId("primary");
-    } catch (e) {
-      console.error("Falha ao conectar Google Agenda", e);
-      setGoogleErro(e.message || "Falha ao conectar com o Google Agenda.");
-    } finally {
-      setGoogleConectando(false);
-    }
-  }
-
-  function reconectarGoogleAgenda() {
-    clearStoredGoogleToken();
-    setGoogleToken(null);
-    setGoogleErro("Sua sessão do Google Agenda expirou. Clique em \"Conectar Google Agenda\" para continuar.");
-  }
-
-  useEffect(() => {
-    if (!googleToken || !googleCalendarId) {
-      setGoogleEventosHoje([]);
-      return;
-    }
-    let ativo = true;
-    setGoogleEventosHojeCarregando(true);
-    const hoje = todayISO();
-    const timeMin = new Date(hoje + "T00:00:00").toISOString();
-    const timeMax = new Date(addDaysISO(hoje, 1) + "T00:00:00").toISOString();
-    googleCal
-      .listEvents(googleToken, googleCalendarId, timeMin, timeMax)
-      .then((items) => { if (ativo) setGoogleEventosHoje(items); })
-      .catch((e) => {
-        console.error("Falha ao carregar compromissos de hoje", e);
-        if (ativo && e.status === 401) reconectarGoogleAgenda();
-      })
-      .finally(() => { if (ativo) setGoogleEventosHojeCarregando(false); });
-    return () => { ativo = false; };
-  }, [googleToken, googleCalendarId]);
 
   const clientName = (id) => clients.find((c) => c.id === id)?.nome || "—";
   const corStatusDemanda = (nome) => statusDemandas.find((s) => s.nome === nome)?.cor || "#8a8f98";
 
-  const notasReuniaoFiltradas = useMemo(() => {
-    let list = notasReuniao;
-    if (notaReuniaoFiltroCliente === "__sem_cliente__") list = list.filter((n) => !n.clienteId);
-    else if (notaReuniaoFiltroCliente) list = list.filter((n) => n.clienteId === notaReuniaoFiltroCliente);
-    return [...list].sort((a, b) => (b.data || "").localeCompare(a.data || ""));
-  }, [notasReuniao, notaReuniaoFiltroCliente]);
-
-  const filteredDemands = useMemo(() => {
-    const list = demands.filter((d) => {
-      if (!mostrarFinalizadas && d.status === "Finalizada") return false;
-      if (filterCliente && d.clienteId !== filterCliente) return false;
-      if (demandTipoFilter && d.tipo !== demandTipoFilter) return false;
-      if (demandStatusFilter && d.status !== demandStatusFilter) return false;
-      if (demandDataInicio && (!d.dataEntrega || d.dataEntrega < demandDataInicio)) return false;
-      if (demandDataFim && (!d.dataEntrega || d.dataEntrega > demandDataFim)) return false;
-      if (search && !d.projeto.toLowerCase().includes(search.toLowerCase())) return false;
-      return true;
-    });
-    if (!demandSortKey) {
-      return list.sort((a, b) => (a.ordem || 0) - (b.ordem || 0));
-    }
-    const getValor = (d) => {
-      switch (demandSortKey) {
-        case "projeto": return d.projeto || "";
-        case "cliente": return clientName(d.clienteId);
-        case "status": return d.status || "";
-        case "urgencia": return getUrgencia(d).label;
-        case "entrega": return d.dataEntrega || "";
-        default: return "";
-      }
-    };
-    const dir = demandSortDir === "asc" ? 1 : -1;
-    return list.sort((a, b) => getValor(a).localeCompare(getValor(b), "pt-BR", { numeric: true }) * dir);
-  }, [demands, filterCliente, demandTipoFilter, demandStatusFilter, demandDataInicio, demandDataFim, search, mostrarFinalizadas, demandSortKey, demandSortDir]);
 
   const filteredProposals = useMemo(() => {
     let list = proposals.filter((p) => {
@@ -2874,99 +2291,14 @@ export default function App() {
     return list;
   }, [proposals, proposalClienteFilter, proposalStatusFilter, proposalValorSort]);
 
-  const relatorioStatsMes = useMemo(() => computeMonthStats(transacoes, relatorioMes), [transacoes, relatorioMes]);
-
-  const relatorioReceitasPorTipo = useMemo(() => {
-    const num = (v) => parseFloat(v) || 0;
-    const doMes = transacoes.filter((t) => t.tipo === "Receita" && mesRef(t.data) === relatorioMes);
-    const porTipo = {};
-    let semTipo = 0;
-    doMes.forEach((t) => {
-      const chave = t.tipoReceita || "";
-      if (!chave) { semTipo += num(t.valor); return; }
-      porTipo[chave] = (porTipo[chave] || 0) + num(t.valor);
-    });
-    const linhas = Object.entries(porTipo)
-      .map(([nome, valor]) => ({ nome, valor }))
-      .sort((a, b) => b.valor - a.valor);
-    if (semTipo > 0) linhas.push({ nome: "Sem tipo definido", valor: semTipo });
-    return linhas;
-  }, [transacoes, relatorioMes]);
-
-  const relatorioPropostasDoMes = useMemo(
-    () => proposals.filter((p) => mesRef(p.dataGeracao) === relatorioMes),
-    [proposals, relatorioMes]
-  );
-
-  // Confirmadas contam pelo mês em que foram confirmadas, não pelo mês
-  // em que a proposta foi enviada — uma proposta enviada em agosto e
-  // confirmada em setembro entra no relatório de setembro. Propostas
-  // confirmadas antes dessa mudança (sem dataConfirmacao salva) caem
-  // de volta em dataGeracao, pra não sumirem dos relatórios antigos.
-  const relatorioPropostasConfirmadasNoMes = useMemo(
-    () => proposals.filter((p) => p.status === "Confirmada" && mesRef(p.dataConfirmacao || p.dataGeracao) === relatorioMes),
-    [proposals, relatorioMes]
-  );
-
-  const relatorioPropostaStats = useMemo(() => {
-    const pendentes = relatorioPropostasDoMes.filter((p) => p.status === "Pendente").length;
-    const recusadas = relatorioPropostasDoMes.filter((p) => p.status === "Recusada").length;
-    const confirmadas = relatorioPropostasConfirmadasNoMes.length;
-    const decididas = confirmadas + recusadas;
-    const taxaConversao = decididas > 0 ? Math.round((confirmadas / decididas) * 100) : 0;
-    const valorConfirmado = relatorioPropostasConfirmadasNoMes.reduce((s, p) => s + Number(p.valorTotal || 0), 0);
-    return { total: relatorioPropostasDoMes.length, pendentes, confirmadas, recusadas, taxaConversao, valorConfirmado };
-  }, [relatorioPropostasDoMes, relatorioPropostasConfirmadasNoMes]);
-
-  const relatorioDemandasDoMes = useMemo(() => {
-    const set = new Set();
-    demands.forEach((d) => {
-      const prazoNoMes = mesRef(d.dataEntrega) === relatorioMes;
-      const entregueNoMes = d.status === "Finalizada" && mesRef(d.dataAprovacao) === relatorioMes;
-      if (prazoNoMes || entregueNoMes) set.add(d);
-    });
-    return Array.from(set);
-  }, [demands, relatorioMes]);
-
-  const relatorioEntregasDoMes = useMemo(
-    () => relatorioDemandasDoMes.filter((d) => d.status === "Finalizada" && mesRef(d.dataAprovacao) === relatorioMes),
-    [relatorioDemandasDoMes, relatorioMes]
-  );
-
-  const relatorioEntregasBreakdown = useMemo(() => {
-    let noPrazo = 0, atraso = 0;
-    relatorioEntregasDoMes.forEach((d) => {
-      if (d.dataAprovacao && d.dataEntrega && d.dataAprovacao > d.dataEntrega) atraso += 1;
-      else noPrazo += 1;
-    });
-    return { noPrazo, atraso };
-  }, [relatorioEntregasDoMes]);
-
-  const relatorioDemandaFiltroCount = useMemo(() => {
-    if (!relatorioDemandaClienteFiltro && !relatorioDemandaTipoFiltro) return null;
-    return relatorioDemandasDoMes.filter(
-      (d) =>
-        (!relatorioDemandaClienteFiltro || d.clienteId === relatorioDemandaClienteFiltro) &&
-        (!relatorioDemandaTipoFiltro || d.tipo === relatorioDemandaTipoFiltro)
-    ).length;
-  }, [relatorioDemandasDoMes, relatorioDemandaClienteFiltro, relatorioDemandaTipoFiltro]);
-
   const stats = useMemo(() => statsDeProducao(demands), [demands]);
+  const temCortesNoBanco = demands.some((d) => d.temCortes !== undefined); // migração 030
   // false enquanto a migração 028 não for rodada (a coluna ainda não existe)
   const temLinkPorVideo = demands.some((d) => (d.itens || []).some((it) => it.link !== undefined));
 
   const demandasStatsMes = useMemo(() => {
-    let total = 0;
-    let finalizadas = 0;
-    demands.forEach((d) => {
-      unidadesDoTrabalho(d).forEach((u) => {
-        const prazoNoMes = mesRef(u.prazo) === monthAnchor;
-        const entregueNoMes = u.status === "Finalizada" && mesRef(u.conclusao) === monthAnchor;
-        if (prazoNoMes || entregueNoMes) total++;
-        if (entregueNoMes) finalizadas++;
-      });
-    });
-    return { total, finalizadas };
+    const lista = entregasDoMesPorVideo(demands, monthAnchor);
+    return { total: lista.length, finalizadas: lista.filter((e) => e.concluida).length };
   }, [demands, monthAnchor]);
 
   const proposalStats = useMemo(() => {
@@ -2981,12 +2313,13 @@ export default function App() {
   const notifications = useMemo(() => {
     const list = [];
     if (followUps.length > 0) {
+      const quantas = followUps.length === 1 ? "1 proposta" : followUps.length + " propostas";
       list.push({
         id: "followup",
         tone: "wait",
-        text: followUps.length === 1
-          ? "1 proposta sem resposta há mais de " + FOLLOWUP_DIAS + " dias — hora de um follow up."
-          : followUps.length + " propostas sem resposta há mais de " + FOLLOWUP_DIAS + " dias — hora de um follow up.",
+        text: followUps.some((p) => p.retornoPrevisto)
+          ? quantas + " para retomar contato — hora de um follow up."
+          : quantas + " sem resposta há mais de " + FOLLOWUP_DIAS + " dias — hora de um follow up.",
         goto: "propostas-lista",
         label: "Ver propostas",
       });
@@ -3061,13 +2394,10 @@ export default function App() {
     const totalDespesas = despesas.reduce((s, t) => s + num(t.valor), 0);
     const despesasFixas = despesas.filter((t) => t.natureza === "Fixa").reduce((s, t) => s + num(t.valor), 0);
     const despesasVariaveis = totalDespesas - despesasFixas;
-    const proLaboreValor = despesas.filter((t) => t.id.startsWith("prolabore_") || t.categoria === "Pró Labore").reduce((s, t) => s + num(t.valor), 0);
     const faturado = faturadoDoMes(list, mes);
-    const despesasTributosAuto = despesas.filter(ehDespesaTributoAutomatica).reduce((s, t) => s + num(t.valor), 0);
-    const despesasOperacionais = totalDespesas - despesasTributosAuto;
-    const margem = faturado - totalDespesas;
-    const margemPct = faturado > 0 ? (margem / faturado) * 100 : 0;
-    return { mes, totalReceita, faturado, recebido, aReceber: totalReceita - recebido, totalDespesas, despesasOperacionais, despesasFixas, despesasVariaveis, proLaboreValor, margem, margemPct };
+    // Resultado: mesma conta da tela Financeiro (receitas do mês − despesas do mês).
+    const margem = totalReceita - totalDespesas;
+    return { mes, totalReceita, faturado, recebido, aReceber: totalReceita - recebido, totalDespesas, despesasFixas, despesasVariaveis, margem };
   }
 
   const financeStats = useMemo(() => {
@@ -3092,15 +2422,8 @@ export default function App() {
     return meses.map((m) => ({ ...computeMonthStats(transacoes, m), meta: metas[m] || 0 }));
   }
   const ultimosMeses = useMemo(() => computeUltimosMeses(monthAnchor), [transacoes, monthAnchor, metas]);
-  const ultimosMesesRelatorio = useMemo(() => computeUltimosMeses(relatorioMes), [transacoes, relatorioMes, metas]);
 
   const anoAtual = monthAnchor.slice(0, 4);
-  const faturamentoAnual = useMemo(() => {
-    const num = (v) => parseFloat(v) || 0;
-    return transacoes
-      .filter((t) => receitaFaturada(t) && t.dataNotaEmitida.slice(0, 4) === anoAtual)
-      .reduce((s, t) => s + num(t.valor), 0);
-  }, [transacoes, anoAtual]);
 
   const novosClientesMes = useMemo(
     () => clients.filter((c) => !c.rascunho && mesRef(c.criadoEm) === monthAnchor).length,
@@ -3147,7 +2470,6 @@ export default function App() {
     return linhas;
   }
   const resumoPorCategoria = useMemo(() => computeResumoPorCategoria(monthAnchor), [transacoes, tags, monthAnchor]);
-  const relatorioResumoPorCategoria = useMemo(() => computeResumoPorCategoria(relatorioMes), [transacoes, tags, relatorioMes]);
 
   const clientesVisiveis = useMemo(
     () => (mostrarClientesRascunho ? clients : clients.filter((c) => !c.rascunho)),
@@ -3269,7 +2591,6 @@ export default function App() {
     }, 0);
   }
   const saldoAcumulado = useMemo(() => computeSaldoAcumulado(monthAnchor), [transacoes, monthAnchor]);
-  const relatorioSaldoAcumulado = useMemo(() => computeSaldoAcumulado(relatorioMes), [transacoes, relatorioMes]);
 
   function computeReservaAcumulada(ateMes) {
     const num = (v) => parseFloat(v) || 0;
@@ -3282,7 +2603,6 @@ export default function App() {
     }, 0);
   }
   const reservaAcumulada = useMemo(() => computeReservaAcumulada(monthAnchor), [transacoes, monthAnchor]);
-  const relatorioReservaAcumulada = useMemo(() => computeReservaAcumulada(relatorioMes), [transacoes, relatorioMes]);
 
   function computeReservaDoMes(mes) {
     const num = (v) => parseFloat(v) || 0;
@@ -3291,35 +2611,9 @@ export default function App() {
       .reduce((s, t) => s + num(t.valor), 0);
   }
   const reservaDoMes = useMemo(() => computeReservaDoMes(monthAnchor), [transacoes, monthAnchor]);
-  const relatorioReservaDoMes = useMemo(() => computeReservaDoMes(relatorioMes), [transacoes, relatorioMes]);
 
-  function corReservaDoMes(valorDoMes, valorSugerido) {
-    if (valorDoMes <= 0) return "var(--red)";
-    if (valorDoMes < valorSugerido) return "var(--amber)";
-    return "var(--teal)";
-  }
-
-  function computeSaudeFinanceira(statsMes, saldoAcum, ultimosMesesArr) {
-    const faturado = statsMes.faturado;
-    const despesasOperacionais = statsMes.despesasOperacionais;
-    const impostoValor = (faturado * (parseFloat(parametrosFinanceiros.pctImposto) || 0)) / 100;
-    const reservaValor = (faturado * (parseFloat(parametrosFinanceiros.pctReserva) || 0)) / 100;
-    const inssDoMes = transacoes.find((t) => t.id === "inss_" + statsMes.mes);
-    const inssValor = inssDoMes ? parseFloat(inssDoMes.valor) || 0 : 0;
-    const vencimentoTributos = vencimentoTributosDoMes(statsMes.mes);
-    const sobraLivre = faturado - despesasOperacionais - impostoValor - inssValor;
-    const mediaDespesas = ultimosMesesArr.reduce((s, m) => s + m.totalDespesas, 0) / (ultimosMesesArr.length || 1);
-    const custoMensalTotal = mediaDespesas;
-    const mesesGarantidos = custoMensalTotal > 0 ? saldoAcum / custoMensalTotal : null;
-    const reservaIdealValor = custoMensalTotal * MESES_RESERVA_IDEAL;
-    const pctDaReservaIdeal = reservaIdealValor > 0 ? (saldoAcum / reservaIdealValor) * 100 : null;
-    const fatorRMinimo = faturado * 0.28;
-    return { faturado, despesasOperacionais, impostoValor, reservaValor, sobraLivre, mediaDespesas, custoMensalTotal, mesesGarantidos, reservaIdealValor, pctDaReservaIdeal, inssValor, vencimentoTributos, fatorRMinimo };
-  }
-  const saudeFinanceiraMes = useMemo(
-    () => computeSaudeFinanceira(financeStatsMes, saldoAcumulado, ultimosMeses),
-    [financeStatsMes, parametrosFinanceiros, ultimosMeses, saldoAcumulado, transacoes]
-  );
+  // Custo médio dos últimos 6 meses: base do "fôlego" no Financeiro.
+  const mediaDespesas6m = ultimosMeses.reduce((s, m) => s + m.totalDespesas, 0) / (ultimosMeses.length || 1);
   const hojeISO = todayISO();
   const painelFin = useMemo(
     () =>
@@ -3329,13 +2623,12 @@ export default function App() {
         hoje: hojeISO,
         caixaHoje: saldoAcumulado,
         faturadoNotas: financeStatsMes.faturado,
-        mediaDespesas6m: saudeFinanceiraMes.mediaDespesas,
+        mediaDespesas6m,
         pctImposto: parametrosFinanceiros.pctImposto,
-        pctInss: parametrosFinanceiros.pctInss,
         pctReserva: parametrosFinanceiros.pctReserva,
         reservaDoMes,
       }),
-    [transacoes, monthAnchor, hojeISO, saldoAcumulado, financeStatsMes, saudeFinanceiraMes, parametrosFinanceiros, reservaDoMes]
+    [transacoes, monthAnchor, hojeISO, saldoAcumulado, financeStatsMes, mediaDespesas6m, parametrosFinanceiros, reservaDoMes]
   );
   const finReceitasLista = useMemo(() => {
     const l = painelFin.receitas.filter((t) => !financeClienteFilter || t.clienteId === financeClienteFilter);
@@ -3346,10 +2639,6 @@ export default function App() {
     return ordenarLancamentos(l);
   }, [painelFin, financeClienteFilter]);
 
-  const relatorioSaudeFinanceira = useMemo(
-    () => computeSaudeFinanceira(relatorioStatsMes, relatorioSaldoAcumulado, ultimosMesesRelatorio),
-    [relatorioStatsMes, parametrosFinanceiros, ultimosMesesRelatorio, relatorioSaldoAcumulado, transacoes]
-  );
 
   return (
     <div className="app">
@@ -3377,7 +2666,7 @@ export default function App() {
               : item.id === "recados" ? recadosNovos.length
               : 0;
             return (
-              <button key={item.id} className={"rail-btn " + (tab === item.id ? "active" : "")} onClick={() => setTab(item.id)}>
+              <button key={item.id} className={"rail-btn " + (tab === item.id || item.abas?.includes(tab) ? "active" : "")} onClick={() => setTab(item.id)}>
                 <item.Icone size={16} /> <span className="rail-label">{item.nome}</span>
                 {aviso > 0 && <span className="rail-tag rail-tag-alert">{aviso}</span>}
               </button>
@@ -3386,11 +2675,20 @@ export default function App() {
         </div>
 
         <div className="right-col">
-          <div className="topbar">
+          <div className={"topbar" + (tab === "inicio" ? "" : " compacta")}>
             <div>
               <p className="slate-title">Painel de Gestão</p>
             </div>
             <div className="topbar-icons">
+              {tab !== "inicio" && (
+                <SinoAvisos
+                  avisos={notifications.filter((n) => !dismissedNotifications.has(n.id)).map((n) => ({
+                    ...n,
+                    onIr: () => setTab(n.goto),
+                    onDispensar: () => setDismissedNotifications((prev) => new Set(prev).add(n.id)),
+                  }))}
+                />
+              )}
               <button
                 className={"icon-circle" + (hideValues ? " active" : "")}
                 title={hideValues ? "Mostrar valores" : "Ocultar valores"}
@@ -3446,61 +2744,83 @@ export default function App() {
             </div>
           </div>
 
-          <div className="slate">
-            {notifications.filter((n) => !dismissedNotifications.has(n.id)).length > 0 && (
-              <div className="notifications-row">
-                {notifications.filter((n) => !dismissedNotifications.has(n.id)).map((n) => (
-                  <div key={n.id} className={"followup-banner tone-" + n.tone}>
-                    <AlertTriangle size={13} />
-                    <span>{n.text}</span>
-                    <button className="followup-link" onClick={() => setTab(n.goto)}>{n.label}</button>
-                    <button
-                      className="followup-dismiss"
-                      title="Remover notificação"
-                      onClick={() => setDismissedNotifications((prev) => new Set(prev).add(n.id))}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
+          {tab === "inicio" && (
+            <div className="slate">
+              {notifications.filter((n) => !dismissedNotifications.has(n.id)).length > 0 && (
+                <div className="notifications-row">
+                  {notifications.filter((n) => !dismissedNotifications.has(n.id)).map((n) => (
+                    <div key={n.id} className={"followup-banner tone-" + n.tone}>
+                      <AlertTriangle size={13} />
+                      <span>{n.text}</span>
+                      <button className="followup-link" onClick={() => setTab(n.goto)}>{n.label}</button>
+                      <button
+                        className="followup-dismiss"
+                        title="Remover notificação"
+                        onClick={() => setDismissedNotifications((prev) => new Set(prev).add(n.id))}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <StatsCarousel
+                panels={[
+                  {
+                    key: "producao",
+                    label: "Resultados de produção",
+                    content: (
+                      <div className="stats-row">
+                        <div className="stat"><div className="n">{stats.emAndamento}</div><div className="l">em andamento</div></div>
+                        <div className="stat warn"><div className="n">{stats.atrasado}</div><div className="l">atrasadas</div></div>
+                        <div className="stat wait"><div className="n">{stats.aguardando}</div><div className="l">aguard. cliente</div></div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "metas",
+                    label: "Metas e conversão de propostas",
+                    content: (
+                      <div className="stats-row">
+                        <div className="stat"><div className="n">{demandasStatsMes.finalizadas}/{demandasStatsMes.total}</div><div className="l">entregas no mês</div></div>
+                        <div className="stat ready"><div className="n">{taxaConversaoPropostas}%</div><div className="l">conversão de propostas</div></div>
+                        {metasResumoItems.map((m) => (
+                          <div className="stat" key={m.key}><div className="n">{m.display}</div><div className="l">{m.label}</div></div>
+                        ))}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+
+              <div className="slate-stripe" />
+            </div>
+          )}
+
+          <div className={"main" + (tab === "propostas" || tab === "calculadora" || tab === "contratos" ? " tool-frame-wrap" : "")}>
+            {!loading && FERRAMENTAS.some((f) => f.id === tab) && (
+              <button type="button" className="config-back voltar-ferramentas" onClick={() => setTab("ferramentas")}><ChevronLeft size={14} /> Ferramentas</button>
+            )}
+            {!loading && (tab === "metas" || tab === "relatorios") && (
+              <div className="sub-abas" role="tablist" aria-label="Metas e relatórios">
+                {[["metas", "Metas"], ["relatorios", "Relatórios"]].map(([id, nome]) => (
+                  <button type="button" key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{nome}</button>
                 ))}
               </div>
             )}
-
-            <StatsCarousel
-              panels={[
-                {
-                  key: "producao",
-                  label: "Resultados de produção",
-                  content: (
-                    <div className="stats-row">
-                      <div className="stat"><div className="n">{stats.emAndamento}</div><div className="l">em andamento</div></div>
-                      <div className="stat warn"><div className="n">{stats.atrasado}</div><div className="l">atrasadas</div></div>
-                      <div className="stat wait"><div className="n">{stats.aguardando}</div><div className="l">aguard. cliente</div></div>
-                    </div>
-                  ),
-                },
-                {
-                  key: "metas",
-                  label: "Metas e conversão de propostas",
-                  content: (
-                    <div className="stats-row">
-                      <div className="stat"><div className="n">{demandasStatsMes.finalizadas}/{demandasStatsMes.total}</div><div className="l">demandas no mês</div></div>
-                      <div className="stat ready"><div className="n">{taxaConversaoPropostas}%</div><div className="l">conversão de propostas</div></div>
-                      {metasResumoItems.map((m) => (
-                        <div className="stat" key={m.key}><div className="n">{m.display}</div><div className="l">{m.label}</div></div>
-                      ))}
-                    </div>
-                  ),
-                },
-              ]}
-            />
-
-            <div className="slate-stripe" />
-          </div>
-
-          <div className={"main" + (tab === "propostas" || tab === "calculadora" || tab === "contratos" ? " tool-frame-wrap" : "")}>
             {loading ? (
             <div className="empty">Carregando…</div>
+          ) : tab === "ferramentas" ? (
+            <div className="config-cards">
+              {FERRAMENTAS.map((f) => (
+                <button type="button" key={f.id} className="config-card" onClick={() => (f.id === "propostas" ? abrirGeradorNovo() : setTab(f.id))}>
+                  <f.Icone size={20} />
+                  <span className="config-card-title">{f.nome}</span>
+                  <span className="config-card-sub">{f.resumo}</span>
+                </button>
+              ))}
+            </div>
           ) : tab === "inicio" ? (
             <>
               <div className="home-grid">
@@ -3516,16 +2836,16 @@ export default function App() {
                     <button className="btn-ghost" onClick={() => { setTab("demandas"); setDemandForm(emptyDemand()); }}><Plus size={14} />Nova demanda</button>
                     <button className="btn-ghost" onClick={() => { setTab("clientes"); setClientForm(emptyClient()); }}><Plus size={14} />Novo cliente</button>
                     <button className="btn-ghost" onClick={() => { setTab("financeiro"); setTransacaoForm(emptyTransacao("Despesa")); }}><Plus size={14} />Nova despesa</button>
-                    <button className="btn-ghost" onClick={() => { setTab("reunioes"); setNotaReuniaoForm(emptyNotaReuniao()); }}><Plus size={14} />Nota de reunião</button>
+                    <button className="btn-ghost" onClick={abrirGeradorNovo}><Plus size={14} />Nova proposta</button>
                   </div>
                 </div>
                 <div className="home-right">
                   {!colabErro && (
                     <>
                       <div className="home-card">
-                        <h4><Calendar size={14} /> Cronograma dos clientes</h4>
+                        <h4><Calendar size={14} /> Agenda</h4>
                         <AvisosCronograma itens={agendaCliente} clientes={clients} onAbrir={() => setTab("cronograma")} />
-                        <button className="btn-ghost" style={{ width: "100%", marginTop: 8 }} onClick={() => setTab("cronograma")}>Abrir cronograma</button>
+                        <button className="btn-ghost" style={{ width: "100%", marginTop: 8 }} onClick={() => setTab("cronograma")}>Abrir agenda</button>
                       </div>
                       <div className="home-card">
                         <h4><MessageCircle size={14} /> Recados{recadosNovos.length > 0 ? " · " + recadosNovos.length + (recadosNovos.length === 1 ? " novo" : " novos") : ""}</h4>
@@ -3539,32 +2859,6 @@ export default function App() {
                       </div>
                     </>
                   )}
-                  <div className="home-card">
-                    <h4><Calendar size={14} /> Compromissos de hoje</h4>
-                    {!googleToken ? (
-                      <div className="home-card-empty">
-                        <button className="btn-ghost" style={{ fontSize: 11.5, padding: "5px 10px" }} onClick={conectarGoogleAgenda} disabled={googleConectando}>
-                          {googleConectando ? "Conectando…" : "Conectar Google Agenda"}
-                        </button>
-                      </div>
-                    ) : googleEventosHojeCarregando ? (
-                      <div className="home-card-empty">Carregando…</div>
-                    ) : googleEventosHoje.length === 0 ? (
-                      <div className="home-card-empty">Nenhum compromisso na agenda hoje.</div>
-                    ) : (
-                      googleEventosHoje.map((ev) => {
-                        const horaIni = (ev.start?.dateTime || "").slice(11, 16);
-                        const horaFim = (ev.end?.dateTime || "").slice(11, 16);
-                        return (
-                          <div key={ev.id} className="home-row" onClick={() => setTab("agenda")}>
-                            <span className="home-row-dot tone-ok" />
-                            <span className="home-row-title">{ev.summary || "(sem título)"}</span>
-                            <span className="home-row-sub">{horaIni ? horaIni + (horaFim ? " - " + horaFim : "") : "dia todo"}</span>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
                   <div className="home-card">
                     <h4><Film size={14} /> Entregas de hoje</h4>
                     {homeHoje.entregas.length === 0 ? (
@@ -3643,261 +2937,26 @@ export default function App() {
               </div>
             </>
           ) : tab === "demandas" ? (
-            <>
-              <div className="toolbar">
-                <input placeholder="Buscar projeto…" value={search} onChange={(e) => setSearch(e.target.value)} />
-                <FilterMenu
-                  id="demandas"
-                  openId={openFilterMenu}
-                  setOpenId={setOpenFilterMenu}
-                  activeCount={[filterCliente, demandTipoFilter, demandStatusFilter, demandDataInicio, demandDataFim].filter(Boolean).length}
-                >
-                  <div className="filter-menu-field">
-                    <label>Cliente</label>
-                    <select value={filterCliente} onChange={(e) => setFilterCliente(e.target.value)}>
-                      <option value="">Todos os clientes</option>
-                      {clients.map((c) => (
-                        <option key={c.id} value={c.id}>{c.nome}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="filter-menu-field">
-                    <label>Tipo</label>
-                    <select value={demandTipoFilter} onChange={(e) => setDemandTipoFilter(e.target.value)}>
-                      <option value="">Todos os tipos</option>
-                      {tiposProducao.map((t) => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </div>
-                  <div className="filter-menu-field">
-                    <label>Status</label>
-                    <select value={demandStatusFilter} onChange={(e) => setDemandStatusFilter(e.target.value)}>
-                      <option value="">Todos os status</option>
-                      {statusDemandas.map((s) => <option key={s.id} value={s.nome}>{s.nome}</option>)}
-                    </select>
-                  </div>
-                  <div className="filter-menu-row">
-                    <div className="filter-menu-field">
-                      <label>Entrega de</label>
-                      <input type="date" value={demandDataInicio} onChange={(e) => setDemandDataInicio(e.target.value)} />
-                    </div>
-                    <div className="filter-menu-field">
-                      <label>Entrega até</label>
-                      <input type="date" value={demandDataFim} onChange={(e) => setDemandDataFim(e.target.value)} />
-                    </div>
-                  </div>
-                  {(filterCliente || demandTipoFilter || demandStatusFilter || demandDataInicio || demandDataFim) && (
-                    <button
-                      className="filter-menu-clear"
-                      onClick={() => { setFilterCliente(""); setDemandTipoFilter(""); setDemandStatusFilter(""); setDemandDataInicio(""); setDemandDataFim(""); }}
-                    >
-                      Limpar filtros
-                    </button>
-                  )}
-                </FilterMenu>
-                <button className="btn-primary" onClick={() => setDemandForm(emptyDemand())}>
-                  <Plus size={15} /> Nova demanda
-                </button>
-              </div>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-dim)", margin: "-6px 0 6px" }}>
-                <input type="checkbox" checked={mostrarFinalizadas} onChange={(e) => setMostrarFinalizadas(e.target.checked)} />
-                Mostrar demandas finalizadas
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-dim)", margin: "0 0 12px" }}>
-                <input type="checkbox" checked={mostrarVideosAprovados} onChange={(e) => setMostrarVideosAprovados(e.target.checked)} />
-                Mostrar vídeos finalizados
-              </label>
-
-              {filteredDemands.length === 0 ? (
-                <div className="empty">Nenhuma demanda cadastrada ainda. Crie a primeira.</div>
-              ) : (
-                <div className="table-scroll"><table>
-                  <thead>
-                    <tr>
-                      <th style={{ width: 22 }}></th>
-                      <th style={{ width: 30 }}></th>
-                      <th className="sortable-th" onClick={() => toggleDemandSort("projeto")}>
-                        Projeto {demandSortKey === "projeto" ? (demandSortDir === "asc" ? "▲" : "▼") : ""}
-                      </th>
-                      <th className="sortable-th" onClick={() => toggleDemandSort("cliente")}>
-                        Cliente {demandSortKey === "cliente" ? (demandSortDir === "asc" ? "▲" : "▼") : ""}
-                      </th>
-                      <th className="sortable-th" onClick={() => toggleDemandSort("status")}>
-                        Status {demandSortKey === "status" ? (demandSortDir === "asc" ? "▲" : "▼") : ""}
-                      </th>
-                      <th className="sortable-th" onClick={() => toggleDemandSort("urgencia")}>
-                        Urgência {demandSortKey === "urgencia" ? (demandSortDir === "asc" ? "▲" : "▼") : ""}
-                      </th>
-                      <th className="sortable-th" onClick={() => toggleDemandSort("entrega")}>
-                        Entrega {demandSortKey === "entrega" ? (demandSortDir === "asc" ? "▲" : "▼") : ""}
-                      </th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredDemands.map((d) => {
-                      const urg = getUrgencia(d);
-                      const prog = videoProgress(d);
-                      const expanded = expandedDemands.has(d.id);
-                      return (
-                        <React.Fragment key={d.id}>
-                          <tr
-                            className={prog ? "clickable-row" : ""}
-                            onClick={() => prog && toggleExpandDemand(d.id)}
-                            onDragOver={(e) => { if (!demandSortKey && draggedDemandId) e.preventDefault(); }}
-                            onDrop={(e) => { e.preventDefault(); if (!demandSortKey && draggedDemandId) { reordenarDemandas(draggedDemandId, d.id); setDraggedDemandId(null); } }}
-                          >
-                            <td onClick={(e) => e.stopPropagation()}>
-                              <span
-                                className={"demand-drag-handle" + (demandSortKey ? " disabled" : "")}
-                                draggable={!demandSortKey}
-                                onDragStart={() => !demandSortKey && setDraggedDemandId(d.id)}
-                                onDragEnd={() => setDraggedDemandId(null)}
-                                title={demandSortKey ? "Limpe a ordenação por coluna pra arrastar" : "Arrastar para reordenar"}
-                              >
-                                <GripVertical size={14} />
-                              </span>
-                            </td>
-                            <td>
-                              {prog && <span className="expand-btn" title="Ver vídeos">{expanded ? "▾" : "▸"}</span>}
-                            </td>
-                            <td className="proj">
-                              {d.projeto || "(sem nome)"}
-                              {!prog && <Retorno status={d.status} retorno={d.retorno} retornoPor={d.retornoPor} retornoEm={d.retornoEm} />}
-                              {prog && (
-                                <span className="badge badge-neutral" style={{ marginLeft: 8, fontWeight: 500 }}>
-                                  {prog.done}/{prog.total} vídeos
-                                </span>
-                              )}
-                            </td>
-                            <td>{clientName(d.clienteId)}</td>
-                            <td onClick={(e) => e.stopPropagation()}>
-                              <select
-                                className="demand-status-select"
-                                value={d.status}
-                                onChange={(e) => updateDemandField(d.id, "status", e.target.value)}
-                                style={{ borderLeft: "3px solid " + corStatusDemanda(d.status) }}
-                              >
-                                {statusDemandas.map((s) => <option key={s.id} value={s.nome}>{s.nome}</option>)}
-                              </select>
-                            </td>
-                            <td><span className={"badge " + TONE_CLASS[urg.tone]}>{urg.label}</span></td>
-                            <td className="mono">{fmtDate(d.dataEntrega)}</td>
-                            <td onClick={(e) => e.stopPropagation()}>
-                              <div className="row-actions">
-                                <button className="icon-btn" onClick={() => setDemandForm(d)}><Pencil size={13} /></button>
-                                <button className="icon-btn" onClick={() => setConfirmDelete({ type: "demand", id: d.id, label: d.projeto })}><Trash2 size={13} /></button>
-                              </div>
-                            </td>
-                          </tr>
-                          {expanded && prog && (
-                            <tr className="video-subrow">
-                              <td colSpan={8}>
-                                <div className="video-sublist">
-                                  {d.itens.map((v, idx) => {
-                                    if (v.status === "Finalizada" && !mostrarVideosAprovados) return null;
-                                    const cor = corStatusVideo(v, coresStatus);
-                                    return (
-                                      <div
-                                        key={v.id}
-                                        className="video-subrow-item"
-                                        style={cor ? { background: `color-mix(in srgb, ${cor} 18%, transparent)` } : undefined}
-                                        onDragOver={(e) => { if (draggedVideoId) e.preventDefault(); }}
-                                        onDrop={(e) => { e.preventDefault(); if (draggedVideoId) { reordenarVideos(d.id, draggedVideoId, v.id); setDraggedVideoId(null); } }}
-                                      >
-                                        <span
-                                          className="demand-drag-handle"
-                                          draggable
-                                          onDragStart={(e) => { e.stopPropagation(); setDraggedVideoId(v.id); }}
-                                          onDragEnd={() => setDraggedVideoId(null)}
-                                          onClick={(e) => e.stopPropagation()}
-                                          title="Arrastar para reordenar"
-                                        >
-                                          <GripVertical size={14} />
-                                        </span>
-                                        <span className="video-subrow-name">{v.nome || "Vídeo " + (idx + 1)}</span>
-                                        {v.link !== undefined && (
-                                          <>
-                                            <input
-                                              key={v.link}
-                                              className="video-link"
-                                              defaultValue={v.link}
-                                              placeholder="Link do vídeo"
-                                              onClick={(e) => e.stopPropagation()}
-                                              onBlur={(e) => { if (e.target.value.trim() !== v.link) updateVideoField(d.id, v.id, "link", e.target.value.trim()); }}
-                                              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-                                            />
-                                            {linkSeguro(v.link) && (
-                                              <a className="icon-btn" href={linkSeguro(v.link)} target="_blank" rel="noopener noreferrer" title="Abrir vídeo"><ExternalLink size={13} /></a>
-                                            )}
-                                          </>
-                                        )}
-                                        <input
-                                          type="date"
-                                          value={v.dataEntrega || ""}
-                                          onChange={(e) => updateVideoField(d.id, v.id, "dataEntrega", e.target.value)}
-                                          onClick={(e) => e.stopPropagation()}
-                                          title="Data de entrega"
-                                        />
-                                        <select
-                                          value={v.status}
-                                          onChange={(e) => updateVideoField(d.id, v.id, "status", e.target.value)}
-                                          onClick={(e) => e.stopPropagation()}
-                                          style={{ borderLeft: "3px solid " + corDoStatusComMapa(coresStatus, "video", v.status) }}
-                                        >
-                                          {statusDemandas.map((s) => <option key={s.id} value={s.nome}>{s.nome}</option>)}
-                                        </select>
-                                        <Retorno status={v.status} retorno={v.retorno} retornoPor={v.retornoPor} retornoEm={v.retornoEm} />
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table></div>
-              )}
-            </>
-          ) : tab === "reunioes" ? (
-            <>
-              <div className="toolbar">
-                <select value={notaReuniaoFiltroCliente} onChange={(e) => setNotaReuniaoFiltroCliente(e.target.value)}>
-                  <option value="">Todos os clientes</option>
-                  <option value="__sem_cliente__">Sem cliente vinculado</option>
-                  {clients.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
-                </select>
-                <button className="btn-primary" onClick={() => setNotaReuniaoForm(emptyNotaReuniao())}>
-                  <Plus size={14} />Nova nota
-                </button>
-              </div>
-              {notasReuniaoFiltradas.length === 0 ? (
-                <div className="empty">Nenhuma nota registrada ainda.</div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {notasReuniaoFiltradas.map((nt) => (
-                    <div key={nt.id} className="metas-card" style={{ cursor: "pointer" }} onClick={() => setNotaReuniaoForm(nt)}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-                        <b>{nt.titulo || "Sem título"}</b>
-                        <span style={{ fontSize: 12, color: "var(--text-dim)", flexShrink: 0 }}>{fmtDate(nt.data)}</span>
-                      </div>
-                      <div style={{ fontSize: 12.5, color: "var(--text-dim)", marginTop: 4 }}>
-                        {nt.clienteId ? clientName(nt.clienteId) : (nt.clienteNomeLivre || "Sem cliente vinculado")}
-                      </div>
-                      {nt.conteudo && (
-                        <div style={{ fontSize: 13, marginTop: 10, whiteSpace: "pre-wrap", color: "var(--text)" }}>{nt.conteudo}</div>
-                      )}
-                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 4, marginTop: 10 }} onClick={(e) => e.stopPropagation()}>
-                        <button className="icon-btn" onClick={() => setNotaReuniaoForm(nt)}><Pencil size={13} /></button>
-                        <button className="icon-btn" onClick={() => setConfirmDelete({ type: "notaReuniao", id: nt.id, label: nt.titulo || "nota de reunião" })}><Trash2 size={13} /></button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
+            <ListaDemandas
+              demandas={demands}
+              clientes={clients}
+              nomeCliente={(d) => clientName(d.clienteId)}
+              tipos={tiposProducao}
+              statusLista={statusDemandas}
+              vazio="Nenhuma demanda cadastrada ainda. Crie a primeira."
+              acoes={{
+                nova: () => setDemandForm(emptyDemand()),
+                editar: setDemandForm,
+                excluir: (d) => setConfirmDelete({ type: "demand", id: d.id, label: d.projeto }),
+                status: (d, status) => updateDemandField(d.id, "status", status),
+                entrega: mudarEntregaDaDemanda,
+                temLink: temLinkPorVideo,
+                finalizar: setDemandaAFinalizar,
+                standby: pausarDemanda,
+                reordenarDemandas,
+                reordenarVideos,
+              }}
+            />
           ) : tab === "cronograma" ? (
             <>
               {colabErro && <p className="config-hint" style={{ color: "var(--amber)" }}>Para salvar itens, rode a migração 025 no Supabase e recarregue a página.</p>}
@@ -3905,6 +2964,7 @@ export default function App() {
                 itens={agendaCliente}
                 clientes={clientesAtivos}
                 podeEditar
+                semCliente
                 onSalvar={gravarColab(api.salvarAgenda)}
                 onExcluir={gravarColab(api.excluirAgenda)}
               />
@@ -3958,7 +3018,12 @@ export default function App() {
           ) : tab === "propostas-lista" ? (
             <>
               {proposals.length === 0 ? (
-                <div className="empty">Nenhuma proposta enviada do Gerador ainda. Ao clicar em "Salvar cliente e proposta no Painel" lá dentro, ela aparece aqui.</div>
+                <>
+                  <div className="toolbar">
+                    <button className="btn-primary" onClick={abrirGeradorNovo}><Plus size={15} /> Nova proposta</button>
+                  </div>
+                  <div className="empty">Nenhuma proposta ainda. Ao clicar em "Salvar cliente e proposta no Painel" dentro do gerador, ela aparece aqui.</div>
+                </>
               ) : (
                 <>
                   <div className="toolbar">
@@ -3990,6 +3055,7 @@ export default function App() {
                         </button>
                       )}
                     </FilterMenu>
+                    <button className="btn-primary" onClick={abrirGeradorNovo}><Plus size={15} /> Nova proposta</button>
                   </div>
                 <div className="table-scroll"><table>
                   <thead>
@@ -4030,9 +3096,15 @@ export default function App() {
                             <span className={"badge " + (p.status === "Confirmada" ? "badge-done" : p.status === "Recusada" ? "badge-neutral" : "badge-wait")}>
                               {p.status}
                             </span>
+                            {p.status === "Pendente" && p.retornoPrevisto > todayISO() && (
+                              <span className="retorno-previsto">retorno em {fmtDate(p.retornoPrevisto)}</span>
+                            )}
                           </td>
                           <td>
                             <div className="row-actions">
+                              {p.status === "Pendente" && (
+                                <button className="icon-btn" title={p.retornoPrevisto ? "Mudar a data do follow-up" : "Adiar follow-up"} onClick={() => setPropostaModal({ tipo: "adiar", id: p.id })}><Clock size={13} /></button>
+                              )}
                               {p.status !== "Confirmada" && (
                                 <button className="icon-btn" title="Aprovar proposta" onClick={() => setPropostaModal({ tipo: "aprovar", id: p.id })}><CheckCircle2 size={13} /></button>
                               )}
@@ -4167,8 +3239,9 @@ export default function App() {
                         {receita ? (
                           <>
                             {partesSub.length > 0 && <span>{partesSub.join(" · ")}</span>}
-                            {t.formaPagamento && <span>{partesSub.length > 0 ? "· " : ""}{t.formaPagamento}</span>}
-                            {!retirada && (
+                            {t.formaPagamento && !ehEmDinheiro(t) && <span>{partesSub.length > 0 ? "· " : ""}{t.formaPagamento}</span>}
+                            {!retirada && ehEmDinheiro(t) && <span className="fz-nf dinheiro">Dinheiro · sem imposto</span>}
+                            {!retirada && !ehEmDinheiro(t) && (
                               <button
                                 type="button"
                                 className={"fz-nf " + (t.notaEmitida ? "ok" : "sem")}
@@ -4283,50 +3356,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {semData.length > 0 && (
-                    <div className="fz-card fz-espera">
-                      <div className="fz-card-title fz-card-title-row">
-                        <span>Aguardando data de pagamento</span>
-                        <span className="fz-total">
-                          {totalSemData("Receita") > 0 && <span className="in">{brl(totalSemData("Receita"))} a receber</span>}
-                          {totalSemData("Despesa") > 0 && <span className="out"> · {brl(totalSemData("Despesa"))} a pagar</span>}
-                        </span>
-                      </div>
-                      <p className="fz-hint" style={{ margin: "-6px 0 6px" }}>Informe o vencimento para entrar na conta do mês. Até lá, esses valores não aparecem no topo nem na agenda.</p>
-                      <div className="fz-list">
-                        {semData.map((t) => {
-                          const receita = t.tipo === "Receita";
-                          const detalhes = [
-                            clientName(t.clienteId) !== "—" ? clientName(t.clienteId) : "",
-                            t.parcelaGrupoId ? "parcela " + t.parcelaAtual + "/" + t.parcelaTotal : "",
-                            t.formaPagamento || "",
-                            !receita ? "despesa" : "",
-                            t.statusPagamento === "Pago" ? (receita ? "marcada como recebida" : "marcada como paga") : "",
-                          ].filter(Boolean).join(" · ");
-                          return (
-                            <form
-                              key={t.id}
-                              className="fz-wrow"
-                              onSubmit={(e) => { e.preventDefault(); const v = e.currentTarget.elements.vencimento.value; if (v) definirVencimento(t, v); }}
-                            >
-                              <div className="fz-lmain">
-                                <p className="fz-ttl">{t.descricao || "(sem descrição)"}</p>
-                                {detalhes && <p className="fz-sub">{detalhes}</p>}
-                              </div>
-                              <div className={"fz-lvalor " + (receita ? "in" : "out")}>{brl(parseFloat(t.valor) || 0)}</div>
-                              <input type="date" name="vencimento" aria-label="Vencimento" required />
-                              <button type="submit" className="fz-alert-btn">Confirmar data</button>
-                              <span className="fz-wacoes">
-                                <button type="button" className="icon-btn" onClick={() => setTransacaoForm(t)} title="Editar"><Pencil size={13} /></button>
-                                <button type="button" className="icon-btn" onClick={() => abrirExcluir(t)} title="Excluir"><Trash2 size={13} /></button>
-                              </span>
-                            </form>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
                   {/* Agenda + atenção */}
                   <div className="fz-row-2">
                     <div className="fz-card">
@@ -4338,7 +3367,9 @@ export default function App() {
                       )}
                       {dep && dep.tipo === "depende" && (
                         <div className="fz-alert-box">
-                          O mês depende da <b>{(dep.cliente && clientName(dep.cliente) !== "—" ? clientName(dep.cliente) : dep.descricao) + " (" + brl(dep.valor) + " em " + fmtDM(dep.dataReceita) + ")"}</b>. Se atrasar, o caixa fica negativo a partir de {fmtDM(dep.dataNegativo)}{dep.causa ? <>, quando sai <b>{dep.causa}</b></> : null}.
+                          O mês depende da <b>{(dep.cliente && clientName(dep.cliente) !== "—" ? clientName(dep.cliente) : dep.descricao) + " (" + brl(dep.valor) + " em " + fmtDM(dep.dataReceita) + ")"}</b>{dep.dataReceita < hojeISO
+                            ? <>, que está atrasado. Sem esse valor, o caixa não cobre {dep.causa ? <b>{dep.causa}</b> : "as saídas do mês"}.</>
+                            : <>. Se atrasar, o caixa fica negativo a partir de {fmtDM(dep.dataNegativo)}{dep.causa ? <>, quando sai <b>{dep.causa}</b></> : null}.</>}
                         </div>
                       )}
                       {p.agenda.length === 0 ? (
@@ -4371,9 +3402,8 @@ export default function App() {
 
                     <div className="fz-card">
                       <div className="fz-card-title">Precisa de atenção</div>
-                      {p.alertas.length === 0 ? (
-                        <div className="fz-ok-state">Tudo em dia ✓</div>
-                      ) : (
+                      {p.alertas.length === 0 && semData.length === 0 && <div className="fz-ok-state">Tudo em dia ✓</div>}
+                      {p.alertas.length > 0 && (
                         <div className="fz-alerts">
                           {p.alertas.map((a) => (
                             <div className="fz-alert" key={a.id}>
@@ -4387,87 +3417,54 @@ export default function App() {
                           ))}
                         </div>
                       )}
-                    </div>
-
-                  </div>
-
-                  {/* Fôlego + categorias */}
-                  <div className="fz-row-2 even">
-                    <div className="fz-card">
-                      <div className="fz-card-title fz-card-title-row">
-                        <span>Fôlego da empresa</span>
-                        <div className="filter-menu">
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Mais ações"
-                            onClick={(e) => { e.stopPropagation(); setOpenFilterMenu(openFilterMenu === "folego-menu" ? null : "folego-menu"); }}
-                          >
-                            <MoreHorizontal size={14} />
-                          </button>
-                          {openFilterMenu === "folego-menu" && (
-                            <div className="filter-menu-popover align-right" onClick={(e) => e.stopPropagation()}>
-                              <button
-                                className="btn-ghost"
-                                style={{ width: "100%" }}
-                                onClick={() => { setOpenFilterMenu(null); setRetiradaReservaForm({ valor: "", data: todayISO(), descricao: "" }); }}
+                      {semData.length > 0 && (
+                        <div className="fz-espera">
+                          <div className="fz-group-head">
+                            <span>Aguardando data de pagamento</span>
+                            <span>
+                              {totalSemData("Receita") > 0 && <span className="in">{brl(totalSemData("Receita"))} a receber</span>}
+                              {totalSemData("Despesa") > 0 && <span className="out"> {brl(totalSemData("Despesa"))} a pagar</span>}
+                            </span>
+                          </div>
+                          <p className="fz-hint">Só entram na conta do mês depois de informar o vencimento.</p>
+                          {semData.map((t) => {
+                            const receita = t.tipo === "Receita";
+                            const detalhes = [
+                              clientName(t.clienteId) !== "—" ? clientName(t.clienteId) : "",
+                              t.parcelaGrupoId ? "parcela " + t.parcelaAtual + "/" + t.parcelaTotal : "",
+                              t.formaPagamento || "",
+                              !receita ? "despesa" : "",
+                              t.statusPagamento === "Pago" ? (receita ? "marcada como recebida" : "marcada como paga") : "",
+                            ].filter(Boolean).join(" · ");
+                            return (
+                              <form
+                                key={t.id}
+                                className="fz-wrow"
+                                onSubmit={(e) => { e.preventDefault(); const v = e.currentTarget.elements.vencimento.value; if (v) definirVencimento(t, v); }}
                               >
-                                Retirar da poupança
-                              </button>
-                            </div>
-                          )}
+                                <i className="fz-dot pendencia" />
+                                <div className="fz-lmain">
+                                  <p className="fz-ttl">{t.descricao || "(sem descrição)"}</p>
+                                  <p className="fz-sub"><b className={receita ? "in" : "out"}>{brl(parseFloat(t.valor) || 0)}</b>{detalhes ? " · " + detalhes : ""}</p>
+                                </div>
+                                <span className="fz-wacoes">
+                                  <button type="button" className="icon-btn" onClick={() => setTransacaoForm(t)} title="Editar"><Pencil size={13} /></button>
+                                  <button type="button" className="icon-btn" onClick={() => abrirExcluir(t)} title="Excluir"><Trash2 size={13} /></button>
+                                </span>
+                                <span className="fz-wdata">
+                                  <input type="date" name="vencimento" aria-label={"Vencimento de " + (t.descricao || "lançamento")} required />
+                                  <button type="submit" className="fz-alert-btn">Confirmar data</button>
+                                </span>
+                              </form>
+                            );
+                          })}
                         </div>
-                      </div>
-                      {p.folego.meses == null ? (
-                        <div className="fz-hint">Ainda não há despesas suficientes nos últimos 6 meses para calcular.</div>
-                      ) : (
-                        <>
-                          <p className="fz-folego-txt">
-                            O caixa de hoje cobre <b>{p.folego.meses.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} {p.folego.meses >= 2 ? "meses" : "mês"}</b> de custos
-                          </p>
-                          <div className="fz-bar big"><i className={p.folego.pct >= 100 ? "in" : "amber"} style={{ width: p.folego.pct + "%" }} /></div>
-                          <div className="fz-hint">
-                            {brl(p.folego.caixa)} de {brl(p.folego.meta)} (meta de 6 meses · custo médio {brl(p.folego.media)}/mês)
-                          </div>
-                        </>
-                      )}
-                      <div className="fz-hint" style={{ marginTop: 8 }}>Guardado na reserva: {brl(reservaAcumulada)}</div>
-                    </div>
-                    <div className="fz-card">
-                      <div className="fz-card-title">Separar para {mesSeguinteLongo}</div>
-                      <div className="fz-prov">
-                        <div className="fz-prov-line">
-                          <div>
-                            <p className="fz-ttl">Simples Nacional</p>
-                            <p className="fz-sub">{pr.pctImposto.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% de {brl(pr.faturadoNotas)} em notas · vence {fmtDM(pr.vencimento)}</p>
-                          </div>
-                          <b className="num">{brl(pr.simples)}</b>
-                        </div>
-                        <div className="fz-prov-line">
-                          <div>
-                            <p className="fz-ttl">INSS sobre pró-labore</p>
-                            <p className="fz-sub">{pr.pctInss.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% de {brl(pr.proLaboreTotal)} · vence {fmtDM(pr.vencimento)}</p>
-                          </div>
-                          <b className="num">{brl(pr.inss)}</b>
-                        </div>
-                        <div className="fz-prov-line total">
-                          <p className="fz-ttl">Total a provisionar</p>
-                          <b className="num">{brl(pr.total)}</b>
-                        </div>
-                        <div className={"fz-seal " + (pr.fatorROk ? "ok" : "bad")}>
-                          {pr.fatorROk
-                            ? "Fator R ok · pró-labore " + brl(pr.proLaboreTotal) + " ≥ " + brl(pr.fatorRMinimo) + " (28% das notas)"
-                            : "Fator R abaixo do mínimo · faltam " + brl(pr.fatorRFalta) + " de pró-labore (28% das notas = " + brl(pr.fatorRMinimo) + ")"}
-                        </div>
-                      </div>
-                      {!parametrosFinanceiros.pctImposto && (
-                        <p className="config-hint" style={{ marginTop: 12 }}>Configure o imposto em Configurações → Saúde financeira para calcular a provisão.</p>
                       )}
                     </div>
 
                   </div>
 
-                  {/* Lançamentos (+ provisão sob as receitas) */}
+                  {/* Lançamentos */}
                   <div className="fz-row-2 even">
                     <div className="fz-col">
                       <div className="fz-card">
@@ -4551,105 +3548,101 @@ export default function App() {
                       )}
                     </div>
                   </div>
+
+                  {/* Fôlego + provisão */}
+                  <div className="fz-row-2 even">
+                    <div className="fz-card">
+                      <div className="fz-card-title fz-card-title-row">
+                        <span>Fôlego da empresa</span>
+                        <div className="filter-menu">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Mais ações"
+                            onClick={(e) => { e.stopPropagation(); setOpenFilterMenu(openFilterMenu === "folego-menu" ? null : "folego-menu"); }}
+                          >
+                            <MoreHorizontal size={14} />
+                          </button>
+                          {openFilterMenu === "folego-menu" && (
+                            <div className="filter-menu-popover align-right" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                className="btn-ghost"
+                                style={{ width: "100%" }}
+                                onClick={() => { setOpenFilterMenu(null); setRetiradaReservaForm({ valor: "", data: todayISO(), descricao: "" }); }}
+                              >
+                                Retirar da poupança
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {p.folego.meses == null ? (
+                        <div className="fz-hint">Ainda não há despesas suficientes nos últimos 6 meses para calcular.</div>
+                      ) : (
+                        <>
+                          <p className="fz-folego-txt">
+                            {p.folego.caixa <= 0
+                              ? <>O caixa de hoje <b>não cobre</b> os custos</>
+                              : <>O caixa de hoje cobre <b>{p.folego.meses.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} {p.folego.meses >= 2 ? "meses" : "mês"}</b> de custos</>}
+                          </p>
+                          <div className="fz-bar big"><i className={p.folego.pct >= 100 ? "in" : "amber"} style={{ width: p.folego.pct + "%" }} /></div>
+                          <div className="fz-hint">
+                            {brl(p.folego.caixa)} de {brl(p.folego.meta)} (meta de 6 meses · custo médio {brl(p.folego.media)}/mês)
+                          </div>
+                        </>
+                      )}
+                      <div className="fz-hint" style={{ marginTop: 8 }}>Guardado na reserva: {brl(reservaAcumulada)}</div>
+                    </div>
+                    <div className="fz-card">
+                      <div className="fz-card-title">Separar para {mesSeguinteLongo}</div>
+                      <div className="fz-prov">
+                        <div className="fz-prov-line">
+                          <div>
+                            <p className="fz-ttl">Simples Nacional</p>
+                            <p className="fz-sub">{pr.pctImposto.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% de {brl(pr.faturadoNotas)} em notas · vence {fmtDM(pr.vencimento)}</p>
+                          </div>
+                          <b className="num">{brl(pr.simples)}</b>
+                        </div>
+                        <div className="fz-prov-line">
+                          <div>
+                            <p className="fz-ttl">INSS</p>
+                            <p className="fz-sub">{pr.temInss ? "lançado no Financeiro · vence " + fmtDM(pr.vencimentoInss) : "nenhum lançado para " + mesSeguinteLongo + " · lance como despesa na categoria INSS"}</p>
+                          </div>
+                          <b className="num">{brl(pr.inss)}</b>
+                        </div>
+                        <div className="fz-prov-line total">
+                          <p className="fz-ttl">Total a provisionar</p>
+                          <b className="num">{brl(pr.total)}</b>
+                        </div>
+                        {pr.emDinheiro > 0 && (
+                          <p className="fz-hint">{brl(pr.emDinheiro)} em dinheiro neste mês ficam fora do imposto.</p>
+                        )}
+                      </div>
+                      {!parametrosFinanceiros.pctImposto && (
+                        <p className="config-hint" style={{ marginTop: 12 }}>Configure o imposto em Configurações → Saúde financeira para calcular a provisão.</p>
+                      )}
+                    </div>
+
+                  </div>
                 </div>
               );
             })()
           ) : tab === "metas" ? (
-            <>
-              <div className="month-nav">
-                <button className="icon-btn" onClick={() => setMonthAnchor(addMonthsISO(monthAnchor, -1))}><ChevronLeft size={14} /></button>
-                <div className="month-nav-label">{mesLabel(monthAnchor)}</div>
-                <button className="icon-btn" onClick={() => setMonthAnchor(addMonthsISO(monthAnchor, 1))}><ChevronRight size={14} /></button>
-                <button className="btn-ghost kanban-today-btn" onClick={() => setMonthAnchor(mesRef(todayISO()))}>Mês atual</button>
-              </div>
-
-              {(() => {
-                const metaValor = parseFloat(metas[monthAnchor]) || 0;
-                const faturado = financeStatsMes.faturado;
-                const pct = metaValor > 0 ? Math.min(999, (faturado / metaValor) * 100) : 0;
-                const falta = Math.max(0, metaValor - faturado);
-                const confirmadas = proposals.filter((p) => p.status === "Confirmada" && p.valorTotal > 0);
-                const ticketMedio = confirmadas.length > 0 ? confirmadas.reduce((s, p) => s + p.valorTotal, 0) / confirmadas.length : 0;
-                const projetosFaltantes = ticketMedio > 0 ? Math.ceil(falta / ticketMedio) : null;
-
-                const metaAnualValor = parseFloat(metasAnuais[anoAtual]) || 0;
-                const pctAnual = metaAnualValor > 0 ? Math.min(999, (faturamentoAnual / metaAnualValor) * 100) : 0;
-
-                const metaClientesValor = parseInt(metasClientesNovos[monthAnchor]) || 0;
-                const pctClientes = metaClientesValor > 0 ? Math.min(999, (novosClientesMes / metaClientesValor) * 100) : 0;
-
-                return (
-                  <div className="metas-grid">
-                    <div className="metas-card">
-                      <h4>Meta de faturamento — {mesLabel(monthAnchor)}</h4>
-                      {metaValor > 0 ? (
-                        <>
-                          <GoalGauge pct={pct} size={132} />
-                          <div style={{ marginTop: 14 }}>
-                            <div className="metas-line"><span>Meta</span><b>R$ {metaValor.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            <div className="metas-line"><span>Faturado no mês</span><b>R$ {faturado.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            <div className="metas-line"><span>Já recebido</span><b>R$ {financeStatsMes.recebido.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            <div className="metas-line"><span>Falta atingir a meta</span><b>R$ {falta.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            {ticketMedio > 0 && falta > 0 && (
-                              <div className="metas-line"><span>No ticket médio atual (R$ {ticketMedio.toLocaleString("pt-BR", { minimumFractionDigits: 0 })})</span><b>~{projetosFaltantes} projeto{projetosFaltantes === 1 ? "" : "s"}</b></div>
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        <div className="empty" style={{ padding: "20px 0" }}>Nenhuma meta definida pra este mês. Defina em Configurações → Metas.</div>
-                      )}
-                    </div>
-
-                    <div className="metas-card">
-                      <h4>Receita, despesa e margem — últimos 6 meses</h4>
-                      <FinanceChart data={ultimosMeses} />
-                      <div className="chart-legend">
-                        <span className="chart-legend-item"><span className="chart-legend-swatch" style={{ background: "var(--teal)" }} />Receita</span>
-                        <span className="chart-legend-item"><span className="chart-legend-swatch" style={{ background: "var(--red)" }} />Despesas</span>
-                        <span className="chart-legend-item"><span className="chart-legend-swatch" style={{ background: "var(--amber)" }} />Margem</span>
-                        {ultimosMeses.some((d) => d.meta > 0) && (
-                          <span className="chart-legend-item"><span className="chart-legend-swatch" style={{ background: "var(--violet)" }} />Meta</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="metas-card">
-                      <h4>Faturamento anual — {anoAtual}</h4>
-                      {metaAnualValor > 0 ? (
-                        <>
-                          <GoalGauge pct={pctAnual} size={132} />
-                          <div style={{ marginTop: 14 }}>
-                            <div className="metas-line"><span>Meta do ano</span><b>R$ {metaAnualValor.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            <div className="metas-line"><span>Faturado em {anoAtual}</span><b>R$ {faturamentoAnual.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            <div className="metas-line"><span>Falta atingir</span><b>R$ {Math.max(0, metaAnualValor - faturamentoAnual).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="empty" style={{ padding: "20px 0" }}>Nenhuma meta anual definida. Defina em Configurações → Metas.</div>
-                      )}
-                    </div>
-
-                    <div className="metas-card">
-                      <h4>Novos clientes — {mesLabel(monthAnchor)}</h4>
-                      {metaClientesValor > 0 ? (
-                        <>
-                          <GoalGauge pct={pctClientes} size={132} />
-                          <div style={{ marginTop: 14 }}>
-                            <div className="metas-line"><span>Meta de novos clientes</span><b>{metaClientesValor}</b></div>
-                            <div className="metas-line"><span>Novos clientes cadastrados no mês</span><b>{novosClientesMes}</b></div>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="empty" style={{ padding: "20px 0" }}>
-                          Nenhuma meta definida. Defina em Configurações → Metas.
-                          <br />Novos clientes cadastrados no mês: <b>{novosClientesMes}</b>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
-            </>
+            <Metas
+              mes={monthAnchor}
+              onMudarMes={setMonthAnchor}
+              hoje={todayISO()}
+              metas={metas}
+              metasAnuais={metasAnuais}
+              metasClientesNovos={metasClientesNovos}
+              faturadoDoMes={(m) => faturadoDoMes(transacoes, m)}
+              transacoes={transacoes}
+              propostas={proposals}
+              clientes={clients}
+              ocultarValores={hideValues}
+              onDefinirMetas={() => { setConfigSecaoAtiva("metas"); setTab("config"); }}
+              onAbrirFinanceiro={() => setTab("financeiro")}
+            />
           ) : tab === "equipamentos" ? (
             <>
               <div className="finance-cards" style={{ marginBottom: 16 }}>
@@ -4777,208 +3770,16 @@ export default function App() {
               onUpdate={updateKanbanTask}
             />
           ) : tab === "relatorios" ? (
-            <>
-              <div className="month-nav">
-                <button className="icon-btn" onClick={() => setRelatorioMes(addMonthsISO(relatorioMes, -1))}><ChevronLeft size={14} /></button>
-                <div className="month-nav-label">{mesLabel(relatorioMes)}</div>
-                <button className="icon-btn" onClick={() => setRelatorioMes(addMonthsISO(relatorioMes, 1))}><ChevronRight size={14} /></button>
-                <button className="btn-ghost kanban-today-btn" onClick={() => setRelatorioMes(mesRef(todayISO()))}>Mês atual</button>
-              </div>
-
-              <ReportSection
-                title="Financeiro"
-                subtitle={"R$ " + relatorioStatsMes.faturado.toLocaleString("pt-BR", { minimumFractionDigits: 0 }) + " faturado · margem de R$ " + relatorioStatsMes.margem.toLocaleString("pt-BR", { minimumFractionDigits: 0 })}
-                defaultOpen
-              >
-                <div className="metas-grid">
-                  <div className="metas-card" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-                    {(() => {
-                      const metaValor = parseFloat(metas[relatorioMes]) || 0;
-                      const faturado = relatorioStatsMes.faturado;
-                      const pct = metaValor > 0 ? (faturado / metaValor) * 100 : 0;
-                      return metaValor > 0 ? (
-                        <>
-                          <GoalGauge pct={pct} label="Meta financeira do mês" sublabel={"R$ " + faturado.toLocaleString("pt-BR", { minimumFractionDigits: 0 })} />
-                          <div style={{ width: "100%" }}>
-                            <div className="metas-line"><span>Meta</span><b>R$ {metaValor.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            <div className="metas-line"><span>Faturado</span><b>R$ {faturado.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                            <div className="metas-line"><span>% da meta</span><b>{pct.toFixed(0)}%</b></div>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="empty" style={{ padding: "20px 0" }}>Nenhuma meta definida pra {mesLabel(relatorioMes)}. Defina em Configurações → Metas.</div>
-                      );
-                    })()}
-                  </div>
-                  <div className="metas-card">
-                    <h4>Margem de lucro — {mesLabel(relatorioMes)}</h4>
-                    <div className="metas-line"><span>Faturado (notas emitidas)</span><b>R$ {relatorioStatsMes.faturado.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line"><span>Despesas</span><b>R$ {relatorioStatsMes.totalDespesas.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                    {relatorioStatsMes.proLaboreValor > 0 && (
-                      <div className="metas-line"><span>Pró-labore</span><b>R$ {relatorioStatsMes.proLaboreValor.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                    )}
-                    <div className="metas-line"><span>Margem</span><b>R$ {relatorioStatsMes.margem.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</b></div>
-                  </div>
-                </div>
-                {relatorioReceitasPorTipo.length > 0 && (
-                  <>
-                    <h3 className="config-section-title" style={{ marginTop: 24 }}>Receitas por tipo</h3>
-                    <div className="table-scroll"><table>
-                      <thead><tr><th>Tipo de receita</th><th>Valor</th></tr></thead>
-                      <tbody>
-                        {relatorioReceitasPorTipo.map((r) => (
-                          <tr key={r.nome}>
-                            <td className="proj">{r.nome}</td>
-                            <td className="mono">R$ {r.valor.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table></div>
-                  </>
-                )}
-              </ReportSection>
-
-              <ReportSection
-                title="Saúde financeira"
-                subtitle={"sobra livre de R$ " + relatorioSaudeFinanceira.sobraLivre.toLocaleString("pt-BR", { minimumFractionDigits: 0 }) + " · " + (relatorioSaudeFinanceira.mesesGarantidos == null ? "sem saldo acumulado" : relatorioSaudeFinanceira.mesesGarantidos.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " meses garantidos")}
-              >
-                <div className="metas-grid">
-                  <div className="metas-card">
-                    <h4>Distribuição do faturamento</h4>
-                    <div className="metas-line"><span>Faturado (notas emitidas)</span><b>R$ {relatorioSaudeFinanceira.faturado.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line"><span>Impostos ({parametrosFinanceiros.pctImposto || 0}% · vence {fmtDate(relatorioSaudeFinanceira.vencimentoTributos)})</span><b>- R$ {relatorioSaudeFinanceira.impostoValor.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line"><span>Despesas</span><b>- R$ {relatorioSaudeFinanceira.despesasOperacionais.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line">
-                      <span>Reserva (sugestão: R$ {relatorioSaudeFinanceira.reservaValor.toLocaleString("pt-BR", { minimumFractionDigits: 0 })})</span>
-                      <b style={{ color: corReservaDoMes(relatorioReservaDoMes, relatorioSaudeFinanceira.reservaValor) }}>
-                        R$ {relatorioReservaDoMes.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </b>
-                    </div>
-                    <div className="metas-line"><span>INSS ({parametrosFinanceiros.pctInss || 0}% do pró-labore · vence {fmtDate(relatorioSaudeFinanceira.vencimentoTributos)})</span><b>- R$ {relatorioSaudeFinanceira.inssValor.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line"><span style={{ color: "var(--text-dim)" }}>Fator R — mínimo sugerido (28% do faturado)</span><b style={{ color: "var(--text-dim)" }}>R$ {relatorioSaudeFinanceira.fatorRMinimo.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line" style={{ borderTop: "1px solid var(--border)", marginTop: 6, paddingTop: 10 }}>
-                      <span>Sobra livre</span>
-                      <b style={{ color: relatorioSaudeFinanceira.sobraLivre >= 0 ? "var(--teal)" : "var(--red)" }}>
-                        R$ {relatorioSaudeFinanceira.sobraLivre.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </b>
-                    </div>
-                  </div>
-                  <div className="metas-card">
-                    <h4>Fôlego financeiro</h4>
-                    <div className="metas-line"><span>Saldo acumulado</span><b>R$ {relatorioSaldoAcumulado.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line"><span>Média de despesas (6 meses)</span><b>R$ {relatorioSaudeFinanceira.mediaDespesas.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
-                    <div className="metas-line">
-                      <span>Meses garantidos</span>
-                      <b>{relatorioSaudeFinanceira.mesesGarantidos == null ? "—" : relatorioSaudeFinanceira.mesesGarantidos.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " meses"}</b>
-                    </div>
-                    <div className="metas-line">
-                      <span>Reserva ideal ({MESES_RESERVA_IDEAL} meses de custo)</span>
-                      <b>R$ {relatorioSaudeFinanceira.reservaIdealValor.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
-                    </div>
-                    {relatorioSaudeFinanceira.pctDaReservaIdeal != null && (
-                      <div className="metas-line">
-                        <span>% da reserva ideal já garantido</span>
-                        <b style={{ color: relatorioSaudeFinanceira.pctDaReservaIdeal >= 100 ? "var(--teal)" : "var(--amber)" }}>
-                          {Math.min(999, relatorioSaudeFinanceira.pctDaReservaIdeal).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}%
-                        </b>
-                      </div>
-                    )}
-                    <div className="metas-line" style={{ borderTop: "1px solid var(--border)", marginTop: 6, paddingTop: 10 }}>
-                      <span>Reserva destinada até {mesLabel(relatorioMes)}</span>
-                      <b>R$ {relatorioReservaAcumulada.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
-                    </div>
-                  </div>
-                </div>
-                {relatorioResumoPorCategoria.length > 0 && (
-                  <>
-                    <h3 className="config-section-title" style={{ marginTop: 24 }}>Despesas por categoria — {mesLabel(relatorioMes)}</h3>
-                    <div className="table-scroll"><table>
-                      <thead><tr><th>Categoria</th><th>Total</th></tr></thead>
-                      <tbody>
-                        {relatorioResumoPorCategoria.map((c) => (
-                          <tr key={c.id}>
-                            <td className="proj"><span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c.cor, marginRight: 8 }} />{c.nome}</td>
-                            <td className="mono">R$ {c.total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table></div>
-                  </>
-                )}
-              </ReportSection>
-
-              <ReportSection
-                title="Propostas"
-                subtitle={relatorioPropostaStats.total + " propostas geradas · " + relatorioPropostaStats.taxaConversao + "% de conversão"}
-              >
-                <div className="stats-row">
-                  <div className="stat"><div className="n">{relatorioPropostaStats.total}</div><div className="l">propostas geradas</div></div>
-                  <div className="stat wait"><div className="n">{relatorioPropostaStats.pendentes}</div><div className="l">aguardando resposta</div></div>
-                  <div className="stat ready"><div className="n">{relatorioPropostaStats.confirmadas}</div><div className="l">confirmadas</div></div>
-                  <div className="stat warn"><div className="n">{relatorioPropostaStats.recusadas}</div><div className="l">recusadas</div></div>
-                  <div className="stat"><div className="n">{relatorioPropostaStats.taxaConversao}%</div><div className="l">taxa de conversão</div></div>
-                  <div className="stat"><div className="n">R$ {relatorioPropostaStats.valorConfirmado.toLocaleString("pt-BR", { minimumFractionDigits: 0 })}</div><div className="l">valor confirmado</div></div>
-                </div>
-              </ReportSection>
-
-              <ReportSection
-                title="Demandas"
-                subtitle={relatorioEntregasDoMes.length + " de " + relatorioDemandasDoMes.length + " entregues em " + mesLabel(relatorioMes)}
-              >
-                <div className="stats-row">
-                  <div className="stat"><div className="n">{relatorioDemandasDoMes.length}</div><div className="l">demandas do mês</div></div>
-                  <div
-                    className="stat ready"
-                    style={{ cursor: "pointer" }}
-                    onClick={() => setRelatorioEntregasAberto((v) => !v)}
-                    title="Ver detalhamento de no prazo x em atraso"
-                  >
-                    <div className="n">{relatorioEntregasDoMes.length}</div><div className="l">entregues {relatorioEntregasAberto ? "▾" : "▸"}</div>
-                  </div>
-                </div>
-                {relatorioEntregasAberto && (
-                  <div className="stats-row" style={{ marginTop: 10 }}>
-                    <div className="stat ready"><div className="n">{relatorioEntregasBreakdown.noPrazo}</div><div className="l">no prazo</div></div>
-                    <div className="stat warn"><div className="n">{relatorioEntregasBreakdown.atraso}</div><div className="l">em atraso</div></div>
-                  </div>
-                )}
-
-                <div className="filter-menu-row" style={{ marginTop: 18, maxWidth: 420 }}>
-                  <div className="filter-menu-field">
-                    <label>Cliente</label>
-                    <select value={relatorioDemandaClienteFiltro} onChange={(e) => setRelatorioDemandaClienteFiltro(e.target.value)}>
-                      <option value="">Todos os clientes</option>
-                      {clients.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
-                    </select>
-                  </div>
-                  <div className="filter-menu-field">
-                    <label>Tipo de produção</label>
-                    <select value={relatorioDemandaTipoFiltro} onChange={(e) => setRelatorioDemandaTipoFiltro(e.target.value)}>
-                      <option value="">Todos os tipos</option>
-                      {tiposProducao.map((t) => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </div>
-                </div>
-                {relatorioDemandaFiltroCount !== null && (
-                  <div className="stats-row" style={{ marginTop: 12 }}>
-                    <div className="stat"><div className="n">{relatorioDemandaFiltroCount}</div><div className="l">demandas com esse filtro</div></div>
-                  </div>
-                )}
-              </ReportSection>
-            </>
-          ) : tab === "agenda" ? (
-            !googleToken ? (
-              <div className="empty" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "40px 20px" }}>
-                <Calendar size={28} style={{ color: "var(--text-dim)" }} />
-                <p style={{ margin: 0 }}>Conecte sua conta do Google para ver e criar compromissos aqui.</p>
-                {googleErro && <p style={{ color: "var(--red)", fontSize: 12.5, maxWidth: 420, textAlign: "center" }}>{googleErro}</p>}
-                <button className="btn-primary" style={{ marginLeft: 0 }} onClick={conectarGoogleAgenda} disabled={googleConectando}>
-                  <Calendar size={15} /> {googleConectando ? "Conectando…" : "Conectar Google Agenda"}
-                </button>
-              </div>
-            ) : (
-              <AgendaBoard token={googleToken} calendarId={googleCalendarId} onTokenExpired={reconectarGoogleAgenda} />
-            )
+            <Relatorios
+              demandas={demands}
+              clientes={clients}
+              transacoes={transacoes}
+              propostas={proposals}
+              tipos={tiposProducao}
+              mesAtual={mesRef(todayISO())}
+              ocultarValores={hideValues}
+              onAbrirDemanda={setDemandForm}
+            />
           ) : tab === "config" ? (
             configSecaoAtiva === null ? (
               <div className="config-cards">
@@ -5086,27 +3887,6 @@ export default function App() {
                     </div>
                     <p className="config-hint" style={{ marginTop: 8 }}>% do faturamento do mês reservado pra investir ou guardar de reserva.</p>
                   </div>
-                  <div className="metas-card">
-                    <h4>INSS sobre pró-labore</h4>
-                    <div className="metas-input-row">
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.1"
-                        placeholder="Ex: 11 (%)"
-                        value={pctInssInput}
-                        onChange={(e) => setPctInssInput(e.target.value)}
-                      />
-                      <button
-                        className="btn-primary"
-                        style={{ marginLeft: 0 }}
-                        onClick={() => salvarParametrosFinanceiros({ pctInss: parseFloat(pctInssInput) || 0 })}
-                      >
-                        Salvar
-                      </button>
-                    </div>
-                    <p className="config-hint" style={{ marginTop: 8 }}>% do pró-labore pago de INSS. Ao confirmar o pró-labore do mês, uma despesa "INSS" é lançada junto.</p>
-                  </div>
                 </div>
                 <p className="config-hint" style={{ marginTop: 24, fontWeight: 600, color: "var(--text)" }}>Pró-labore mensal</p>
                 <div className="month-nav" style={{ margin: "12px 0" }}>
@@ -5139,23 +3919,13 @@ export default function App() {
                       Valor que você retira nesse mês. Ao confirmar, uma despesa "Pró-labore" é lançada automaticamente no Financeiro.
                     </p>
                   </div>
-                  <div className="metas-card">
-                    <h4>Fator R — {mesLabel(monthAnchor)}</h4>
-                    <div className="metas-line">
-                      <span>28% do faturado (notas emitidas) nesse mês</span>
-                      <b>R$ {(financeStatsMes.faturado * 0.28).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
-                    </div>
-                    <p className="config-hint" style={{ marginTop: 8 }}>
-                      Referência: nos CNAEs que emitem NF, o pró-labore precisa ser igual ou maior que 28% do faturamento pra manter a alíquota de imposto melhor. Não altera o valor do pró-labore acima — é só pra consulta (cálculo provisório, a contabilidade vai ajustar o método em breve).
-                    </p>
-                  </div>
                 </div>
               </div>
             ) : configSecaoAtiva === "metas" ? (
               <div className="config-panel">
                 <button className="config-back" onClick={() => setConfigSecaoAtiva(null)}><ChevronLeft size={14} /> Voltar</button>
                 <h3 className="config-section-title">Metas</h3>
-                <p className="config-hint">Defina as metas que aparecem no painel Metas e nos Relatórios.</p>
+                <p className="config-hint">Defina as metas que aparecem na tela Metas.</p>
                 <div className="month-nav" style={{ margin: "16px 0" }}>
                   <button className="icon-btn" onClick={() => setMonthAnchor(addMonthsISO(monthAnchor, -1))}><ChevronLeft size={14} /></button>
                   <div className="month-nav-label">{mesLabel(monthAnchor)}</div>
@@ -5635,176 +4405,38 @@ export default function App() {
       )}
 
       {demandForm && (
-        <div className="overlay" onClick={() => setDemandForm(null)}>
+        <ModalDemanda
+          form={demandForm}
+          setForm={setDemandForm}
+          existe={demands.some((d) => d.id === demandForm.id)}
+          onSalvar={saveDemand}
+          onExcluir={() => { setConfirmDelete({ type: "demand", id: demandForm.id, label: demandForm.projeto }); setDemandForm(null); }}
+          onFechar={() => setDemandForm(null)}
+          clientes={clients}
+          tipos={tiposProducao}
+          statusLista={statusDemandas}
+          editores={equipeMembros.filter((m) => m.papel === "editor")}
+          sugestoesEditor={[...new Set([...equipeMembros.filter((m) => m.papel === "editor").map((m) => m.nome), ...demands.map((d) => (d.editor || "").trim())].filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"))}
+          temCortesNoBanco={temCortesNoBanco}
+          temLink={temLinkPorVideo}
+          novoItem={emptyVideoItem}
+          retencaoDias={RETENCAO_DIAS}
+          hoje={todayISO()}
+        />
+      )}
+
+      {demandaAFinalizar && (
+        <div className="overlay" onClick={() => setDemandaAFinalizar(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>
-              {demands.some((d) => d.id === demandForm.id) ? "Editar demanda" : "Nova demanda"}
-              <X size={18} style={{ cursor: "pointer" }} onClick={() => setDemandForm(null)} />
-            </h3>
-            <div className="field">
-              <label>Projeto</label>
-              <input value={demandForm.projeto} onChange={(e) => setDemandForm({ ...demandForm, projeto: e.target.value })} placeholder="Nome do projeto" />
-            </div>
-            <div className="field">
-              <label>Vídeos deste projeto (opcional — para quando são vários vídeos em 1 demanda só)</label>
-              {(demandForm.itens || []).map((v, idx) => (
-                <div key={v.id} className="video-item-row">
-                  <input
-                    value={v.nome}
-                    placeholder={"Vídeo " + (idx + 1)}
-                    onChange={(e) => {
-                      const itens = demandForm.itens.map((it, i) => (i === idx ? { ...it, nome: e.target.value } : it));
-                      setDemandForm({ ...demandForm, itens });
-                    }}
-                  />
-                  <input
-                    type="date"
-                    value={v.dataEntrega || ""}
-                    title="Data de entrega"
-                    onChange={(e) => {
-                      const itens = demandForm.itens.map((it, i) => (i === idx ? { ...it, dataEntrega: e.target.value } : it));
-                      setDemandForm({ ...demandForm, itens });
-                    }}
-                  />
-                  <select
-                    value={v.status}
-                    onChange={(e) => {
-                      const novoValor = e.target.value;
-                      const itens = demandForm.itens.map((it, i) => (i === idx ? { ...it, status: novoValor, dataConclusao: novoValor === "Finalizada" ? it.dataConclusao || todayISO() : "" } : it));
-                      const enviaAprovacao = novoValor === "Aguardando aprovação" || novoValor === "Finalizada";
-                      const todasFinalizadas = itens.length > 0 && itens.every((it) => it.status === "Finalizada");
-                      setDemandForm({
-                        ...demandForm,
-                        itens,
-                        status: todasFinalizadas ? "Finalizada" : demandForm.status,
-                        dataAprovacao: todasFinalizadas ? demandForm.dataAprovacao || todayISO() : demandForm.dataAprovacao,
-                        dataEnvioAprovacao: enviaAprovacao ? demandForm.dataEnvioAprovacao || todayISO() : demandForm.dataEnvioAprovacao,
-                      });
-                    }}
-                  >
-                    {statusDemandas.map((s) => <option key={s.id} value={s.nome}>{s.nome}</option>)}
-                  </select>
-                  <button
-                    className="icon-btn"
-                    onClick={() => setDemandForm({ ...demandForm, itens: demandForm.itens.filter((_, i) => i !== idx) })}
-                  >
-                    <X size={13} />
-                  </button>
-                  {temLinkPorVideo && (
-                    <input
-                      className="video-item-link"
-                      value={v.link || ""}
-                      placeholder="Link deste vídeo (para aprovação)"
-                      onChange={(e) => {
-                        const itens = demandForm.itens.map((it, i) => (i === idx ? { ...it, link: e.target.value } : it));
-                        setDemandForm({ ...demandForm, itens });
-                      }}
-                    />
-                  )}
-                </div>
-              ))}
-              <button
-                className="btn-ghost"
-                style={{ width: "100%", marginTop: 4 }}
-                onClick={() => setDemandForm({ ...demandForm, itens: [...(demandForm.itens || []), { ...emptyVideoItem(), status: statusDemandas[0]?.nome || "" }] })}
-              >
-                <Plus size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />Adicionar vídeo
-              </button>
-            </div>
-            <div className="grid2">
-              <div className="field">
-                <label>Cliente</label>
-                <select value={demandForm.clienteId} onChange={(e) => setDemandForm({ ...demandForm, clienteId: e.target.value })}>
-                  <option value="">Selecionar…</option>
-                  {clients.map((c) => (
-                    <option key={c.id} value={c.id}>{c.nome}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label>Tipo</label>
-                <select
-                  value={demandForm.tipo}
-                  onChange={(e) => setDemandForm({ ...demandForm, tipo: e.target.value })}
-                  style={{ borderLeft: "3px solid " + corDoStatusComMapa(coresStatus, "tipo", demandForm.tipo) }}
-                >
-                  {tiposProducao.map((t) => <option key={t} value={t}>{t}</option>)}
-                </select>
-              </div>
-            </div>
-            <div className="field">
-              <label>Status</label>
-              <select
-                value={demandForm.status}
-                onChange={(e) => {
-                  const novoValor = e.target.value;
-                  const enviaAprovacao = novoValor === "Aguardando aprovação" || novoValor === "Finalizada";
-                  setDemandForm({
-                    ...demandForm,
-                    status: novoValor,
-                    dataAprovacao: novoValor === "Finalizada" ? demandForm.dataAprovacao || todayISO() : demandForm.dataAprovacao,
-                    dataEnvioAprovacao: enviaAprovacao ? demandForm.dataEnvioAprovacao || todayISO() : demandForm.dataEnvioAprovacao,
-                  });
-                }}
-                style={{ borderLeft: "3px solid " + corStatusDemanda(demandForm.status) }}
-              >
-                {statusDemandas.map((s) => <option key={s.id} value={s.nome}>{s.nome}</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label>Editor</label>
-              <input value={demandForm.editor} onChange={(e) => setDemandForm({ ...demandForm, editor: e.target.value })} placeholder="Ex: Vítor, Henrique…" />
-            </div>
-            {equipeMembros.some((m) => m.papel === "editor") && (
-              <div className="field">
-                <label>Liberar no painel da equipe para</label>
-                <select
-                  value={demandForm.editorMembroId || ""}
-                  onChange={(e) => {
-                    const novo = equipeMembros.find((m) => m.id === e.target.value);
-                    const anterior = equipeMembros.find((m) => m.id === demandForm.editorMembroId);
-                    const textoLivre = demandForm.editor && demandForm.editor !== anterior?.nome;
-                    setDemandForm({ ...demandForm, editorMembroId: e.target.value, editor: textoLivre ? demandForm.editor : novo?.nome || "" });
-                  }}
-                >
-                  <option value="">Nenhum editor</option>
-                  {equipeMembros.filter((m) => m.papel === "editor").map((m) => (
-                    <option key={m.id} value={m.id}>{m.nome}{m.ativo ? "" : " (desativado)"}</option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div className="grid2">
-              <div className="field">
-                <label>Data de entrega</label>
-                <input type="date" value={demandForm.dataEntrega} onChange={(e) => setDemandForm({ ...demandForm, dataEntrega: e.target.value })} />
-              </div>
-              <div className="field">
-                <label>Enviado p/ aprovação em</label>
-                <input type="date" value={demandForm.dataEnvioAprovacao} onChange={(e) => setDemandForm({ ...demandForm, dataEnvioAprovacao: e.target.value })} />
-              </div>
-            </div>
-            <div className="field">
-              <label>Data de aprovação do cliente</label>
-              <input type="date" value={demandForm.dataAprovacao} onChange={(e) => setDemandForm({ ...demandForm, dataAprovacao: e.target.value })} />
-              <div className="lock-note">
-                <Archive size={12} />
-                {demandForm.dataAprovacao
-                  ? `Arquivo liberado para exclusão em ${RETENCAO_DIAS} dias após esta data.`
-                  : "Sem esta data, o sistema nunca libera o arquivo para exclusão."}
-              </div>
-            </div>
-            <div className="field">
-              <label>Link</label>
-              <input value={demandForm.link} onChange={(e) => setDemandForm({ ...demandForm, link: e.target.value })} placeholder="https://…" />
-            </div>
-            <div className="field">
-              <label>Observações</label>
-              <textarea value={demandForm.observacoes} onChange={(e) => setDemandForm({ ...demandForm, observacoes: e.target.value })} />
-            </div>
+            <h3>Finalizar demanda</h3>
+            <p>
+              "{demandaAFinalizar.projeto}" será marcada como <b>Finalizada</b>
+              {videoProgress(demandaAFinalizar) ? ", junto com " + videoProgress(demandaAFinalizar).total + " entregas (vídeos e cortes)" : ""}.
+              A data de aprovação fica a de hoje, se estiver vazia.
+            </p>
             <div className="modal-actions">
-              <button className="btn-ghost" onClick={() => setDemandForm(null)}>Cancelar</button>
-              <button className="btn-primary" style={{ marginLeft: 0 }} onClick={() => saveDemand(demandForm)}>Salvar</button>
+              <button className="btn-ghost" onClick={() => setDemandaAFinalizar(null)}>Cancelar</button>
+              <button className="btn-primary" style={{ marginLeft: 0 }} onClick={() => confirmarFinalizacao(demandaAFinalizar.id)}>Finalizar</button>
             </div>
           </div>
         </div>
@@ -5859,7 +4491,7 @@ export default function App() {
               onExcluir={gravarColab(api.excluirMaterial)}
             />
             <div className="field">
-              <label>Cronograma mensal</label>
+              <label>Agenda mensal</label>
               <button className="btn-ghost" style={{ width: "100%" }} onClick={() => setCronogramaAberto({ clienteId: clientViewInfo.id })}>
                 <Calendar size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />Postagens, gravações e reuniões ({agendaCliente.filter((i) => i.clienteId === clientViewInfo.id).length})
               </button>
@@ -5904,6 +4536,7 @@ export default function App() {
       {propostaModal && proposals.find((p) => p.id === propostaModal.id) && (() => {
         const prop = proposals.find((p) => p.id === propostaModal.id);
         const comum = { proposta: prop, demandas: demands, transacoes, onFechar: () => setPropostaModal(null) };
+        if (propostaModal.tipo === "adiar") return <AdiarFollowUp proposta={prop} hoje={todayISO()} disponivel={prop.retornoPrevisto !== undefined} onConfirmar={(data) => adiarFollowUp(prop, data)} onFechar={() => setPropostaModal(null)} />;
         if (propostaModal.tipo === "aprovar") return <AprovarProposta {...comum} comPagamento={temColunasProposta} onConfirmar={(o) => aprovarProposta(prop, o)} />;
         if (propostaModal.tipo === "recusar") return <RecusarProposta {...comum} onConfirmar={(apagar) => recusarProposta(prop, apagar)} />;
         return (
@@ -5919,7 +4552,7 @@ export default function App() {
 
       {cronogramaAberto && (
         <Janela
-          titulo={cronogramaAberto.clienteId ? "Cronograma · " + clientName(cronogramaAberto.clienteId) : "Cronograma dos clientes"}
+          titulo={cronogramaAberto.clienteId ? "Agenda · " + clientName(cronogramaAberto.clienteId) : "Agenda dos clientes"}
           larga
           onFechar={() => setCronogramaAberto(null)}
         >
@@ -6110,7 +4743,28 @@ export default function App() {
                 </select>
               </div>
             )}
-            {transacaoForm.tipo === "Receita" && transacaoForm.tipoReceita !== TIPO_RECEITA_RETIRADA_RESERVA && (
+            {temColunasProposta && transacaoForm.tipo === "Receita" && transacaoForm.tipoReceita !== TIPO_RECEITA_RETIRADA_RESERVA && (
+              <div className="field">
+                <label>Forma de pagamento</label>
+                <select
+                  value={transacaoForm.formaPagamento || ""}
+                  onChange={(e) => {
+                    const forma = e.target.value;
+                    setTransacaoForm({ ...transacaoForm, formaPagamento: forma, ...(forma === "Dinheiro" && { notaEmitida: false, dataNotaEmitida: "" }) });
+                  }}
+                >
+                  <option value="">Não informada</option>
+                  {FORMAS_PAGAMENTO.map((f) => <option key={f} value={f}>{f}</option>)}
+                </select>
+                {ehEmDinheiro(transacaoForm) && (
+                  <div className="lock-note">
+                    <Archive size={12} />
+                    Recebimento em dinheiro: não tem nota e não entra no imposto.
+                  </div>
+                )}
+              </div>
+            )}
+            {transacaoForm.tipo === "Receita" && transacaoForm.tipoReceita !== TIPO_RECEITA_RETIRADA_RESERVA && !ehEmDinheiro(transacaoForm) && (
               <div className="field">
                 <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
                   <input
@@ -6208,15 +4862,6 @@ export default function App() {
               </div>
             )}
             <div className="grid2">
-              {temColunasProposta && transacaoForm.tipo === "Receita" && (
-                <div className="field">
-                  <label>Forma de pagamento</label>
-                  <select value={transacaoForm.formaPagamento || ""} onChange={(e) => setTransacaoForm({ ...transacaoForm, formaPagamento: e.target.value })}>
-                    <option value="">Não informada</option>
-                    {FORMAS_PAGAMENTO.map((f) => <option key={f} value={f}>{f}</option>)}
-                  </select>
-                </div>
-              )}
               <div className="field">
                 <label>Status</label>
                 <select value={transacaoForm.statusPagamento} onChange={(e) => setTransacaoForm({ ...transacaoForm, statusPagamento: e.target.value })}>
@@ -6453,20 +5098,10 @@ export default function App() {
                 value={notaReuniaoForm.clienteId}
                 onChange={(e) => setNotaReuniaoForm({ ...notaReuniaoForm, clienteId: e.target.value })}
               >
-                <option value="">Sem cliente vinculado</option>
+                <option value="" disabled>Selecione o cliente…</option>
                 {clients.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
               </select>
             </div>
-            {!notaReuniaoForm.clienteId && (
-              <div className="field">
-                <label>Nome do cliente (não cadastrado)</label>
-                <input
-                  value={notaReuniaoForm.clienteNomeLivre}
-                  onChange={(e) => setNotaReuniaoForm({ ...notaReuniaoForm, clienteNomeLivre: e.target.value })}
-                  placeholder="Ex: Contato via indicação, ainda sem cadastro"
-                />
-              </div>
-            )}
             <div className="grid2">
               <div className="field">
                 <label>Título</label>
@@ -6492,7 +5127,7 @@ export default function App() {
             </div>
             <div className="modal-actions">
               <button className="btn-ghost" onClick={() => setNotaReuniaoForm(null)}>Cancelar</button>
-              <button className="btn-primary" style={{ marginLeft: 0 }} onClick={() => saveNotaReuniao(notaReuniaoForm)}>Salvar</button>
+              <button className="btn-primary" style={{ marginLeft: 0 }} disabled={!notaReuniaoForm.clienteId} onClick={() => saveNotaReuniao(notaReuniaoForm)}>Salvar</button>
             </div>
           </div>
         </div>

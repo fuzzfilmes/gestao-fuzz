@@ -45,7 +45,7 @@ export const CSS_EQUIPE = `
     .tm .tm-evento { width: 8px; height: 8px; padding: 0; border: none; border-radius: 50%; background: var(--cor); font-size: 0; display: block; }
     .tm .tm-mais { font-size: 10px; padding: 0; line-height: 8px; }
   }
-  .tm-tipos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .tm-tipos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
   .tm .tm-tipos button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; border-radius: 10px; border: 1px solid var(--tm-line); background: transparent; color: var(--tm-text); font-size: 13px; font-weight: 600; cursor: pointer; }
   .tm .tm-tipos button.on { border-color: var(--cor); background: color-mix(in srgb, var(--cor) 22%, transparent); }
 

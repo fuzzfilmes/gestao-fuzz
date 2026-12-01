@@ -2,11 +2,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Calendar, Check, CheckCircle2, ChevronLeft, ChevronRight, DollarSign, ExternalLink, Eye, Film, GripVertical, LayoutGrid, Lock, LogOut, MessageCircle, NotebookText, Pencil, Plus, RefreshCw, Search, StickyNote, Trash2, X } from "lucide-react";
 import { supabase } from "./lib/supabaseClient.js";
 import * as api from "./lib/api.js";
-import { unidadesDoTrabalho, getUrgencia, videoProgress, statsDeProducao, videosComStatus, TONE_CLASS, STATUS_AGUARDANDO, STATUS_ALTERACAO } from "./lib/trabalhos.js";
-import Retorno from "./equipe/Retorno.jsx";
+import { unidadesDoTrabalho, getUrgencia, videoProgress, statsDeProducao, videosComStatus, entregasDe, STATUS_AGUARDANDO, STATUS_ALTERACAO } from "./lib/trabalhos.js";
+import ListaDemandas from "./demandas/ListaDemandas.jsx";
 import { APP_CSS } from "./appStyle.js";
 import { CSS_EQUIPE } from "./equipe/estilo.js";
 import { MENU } from "./equipe/menu.js";
+import SinoAvisos from "./equipe/Sino.jsx";
 import Calendario from "./equipe/Calendario.jsx";
 import AvisosCronograma from "./equipe/Avisos.jsx";
 import Recados, { Recado, recadosNaoLidos } from "./equipe/Recados.jsx";
@@ -142,12 +143,20 @@ export default function PainelEquipe({ dados, onAtualizar, onFecharPrevia }) {
         </div>
 
         <div className="right-col">
-          <div className="topbar">
+          <div className={"topbar" + (aba === "inicio" ? "" : " compacta")}>
             <div>
               <p className="slate-title">Painel de Gestão</p>
               <p className="eq-quem">{membro.nome} · {PAPEL_NOME[membro.papel]}</p>
             </div>
             <div className="topbar-icons">
+              {aba !== "inicio" && membro.ativo && (
+                <SinoAvisos
+                  avisos={[
+                    pendentes.length > 0 && { id: "videos", tone: "urgent", text: textoPendentes, label: "Ver vídeos", onIr: () => irParaVideos(pendentes) },
+                    naoLidos.length > 0 && { id: "recados", tone: "wait", text: naoLidos.length === 1 ? "Você tem 1 recado novo." : "Você tem " + naoLidos.length + " recados novos.", label: "Ver recados", onIr: () => setAba("recados") },
+                  ].filter(Boolean)}
+                />
+              )}
               <button className="icon-circle" disabled title={"Mostrar valores — " + BLOQUEADO}><Eye size={16} /></button>
               {onFecharPrevia ? (
                 <button className="btn-ghost" onClick={onFecharPrevia}><X size={14} /> Fechar prévia</button>
@@ -161,32 +170,34 @@ export default function PainelEquipe({ dados, onAtualizar, onFecharPrevia }) {
             </div>
           </div>
 
-          <div className="slate">
-            {membro.ativo && (pendentes.length > 0 || (naoLidos.length > 0 && aba !== "recados")) && (
-              <div className="notifications-row">
-                {pendentes.length > 0 && (
-                  <div className="followup-banner tone-urgent">
-                    <AlertTriangle size={13} />
-                    <span>{textoPendentes}</span>
-                    <button className="followup-link" onClick={() => irParaVideos(pendentes)}>Ver vídeos</button>
-                  </div>
-                )}
-                {naoLidos.length > 0 && aba !== "recados" && (
-                  <div className="followup-banner tone-wait">
-                    <AlertTriangle size={13} />
-                    <span>{naoLidos.length === 1 ? "Você tem 1 recado novo." : "Você tem " + naoLidos.length + " recados novos."}</span>
-                    <button className="followup-link" onClick={() => setAba("recados")}>Ver recados</button>
-                  </div>
-                )}
+          {aba === "inicio" && (
+            <div className="slate">
+              {membro.ativo && (pendentes.length > 0 || (naoLidos.length > 0 && aba !== "recados")) && (
+                <div className="notifications-row">
+                  {pendentes.length > 0 && (
+                    <div className="followup-banner tone-urgent">
+                      <AlertTriangle size={13} />
+                      <span>{textoPendentes}</span>
+                      <button className="followup-link" onClick={() => irParaVideos(pendentes)}>Ver vídeos</button>
+                    </div>
+                  )}
+                  {naoLidos.length > 0 && aba !== "recados" && (
+                    <div className="followup-banner tone-wait">
+                      <AlertTriangle size={13} />
+                      <span>{naoLidos.length === 1 ? "Você tem 1 recado novo." : "Você tem " + naoLidos.length + " recados novos."}</span>
+                      <button className="followup-link" onClick={() => setAba("recados")}>Ver recados</button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="stats-row">
+                <div className="stat"><div className="n">{stats.emAndamento}</div><div className="l">em andamento</div></div>
+                <div className="stat warn"><div className="n">{stats.atrasado}</div><div className="l">atrasadas</div></div>
+                <div className="stat wait"><div className="n">{stats.aguardando}</div><div className="l">aguard. cliente</div></div>
               </div>
-            )}
-            <div className="stats-row">
-              <div className="stat"><div className="n">{stats.emAndamento}</div><div className="l">em andamento</div></div>
-              <div className="stat warn"><div className="n">{stats.atrasado}</div><div className="l">atrasadas</div></div>
-              <div className="stat wait"><div className="n">{stats.aguardando}</div><div className="l">aguard. cliente</div></div>
+              <div className="slate-stripe" />
             </div>
-            <div className="slate-stripe" />
-          </div>
+          )}
 
           <div className="main">
             {!membro.ativo ? (
@@ -212,7 +223,7 @@ export default function PainelEquipe({ dados, onAtualizar, onFecharPrevia }) {
                     <h4><CheckCircle2 size={14} /> {ehSocial ? "Vídeos para aprovar" : "Alterações para fazer"}{pendentes.length > 0 ? " · " + pendentes.length : ""}</h4>
                     {pendentes.length === 0 && <div className="home-card-empty">{ehSocial ? "Nenhum vídeo aguardando aprovação." : "Nenhuma alteração solicitada."}</div>}
                     {pendentes.map((v) => (
-                      <div key={v.demanda.id + v.itemId} className="home-row" onClick={() => irParaVideos([v])}>
+                      <div key={v.demanda.id + v.itemId + v.parte} className="home-row" onClick={() => irParaVideos([v])}>
                         <span className="home-row-dot tone-urgent" />
                         <span className="home-row-title">{v.nome}</span>
                         <span className="home-row-sub">{[v.demanda.clienteNome, v.itemId ? v.demanda.projeto : ""].filter(Boolean).join(" · ")}</span>
@@ -225,9 +236,9 @@ export default function PainelEquipe({ dados, onAtualizar, onFecharPrevia }) {
                     )}
                   </div>
                   <div className="home-card">
-                    <h4><Calendar size={14} /> Cronograma dos clientes</h4>
+                    <h4><Calendar size={14} /> Agenda dos clientes</h4>
                     <AvisosCronograma itens={agenda} clientes={clientes} onAbrir={() => setAba("cronograma")} />
-                    <button className="btn-ghost" style={{ width: "100%", marginTop: 8 }} onClick={() => setAba("cronograma")}>Abrir cronograma</button>
+                    <button className="btn-ghost" style={{ width: "100%", marginTop: 8 }} onClick={() => setAba("cronograma")}>Abrir agenda</button>
                   </div>
                   <div className="home-card">
                     <h4><MessageCircle size={14} /> Recados{naoLidos.length > 0 ? " · " + naoLidos.length + (naoLidos.length === 1 ? " novo" : " novos") : ""}</h4>
@@ -251,7 +262,6 @@ export default function PainelEquipe({ dados, onAtualizar, onFecharPrevia }) {
                       ))
                     )}
                   </div>
-                  <CartaoBloqueado icone={Calendar} titulo="Compromissos de hoje" />
                   <CartaoBloqueado icone={DollarSign} titulo="Pagamentos de hoje" />
                   <CartaoBloqueado icone={LayoutGrid} titulo="Kanban de hoje" />
                   <CartaoBloqueado icone={StickyNote} titulo="Nota rápida" />
@@ -281,13 +291,17 @@ export default function PainelEquipe({ dados, onAtualizar, onFecharPrevia }) {
                 )}
               </>
             ) : aba === "demandas" ? (
-              <Demandas
-                trabalhos={trabalhos}
-                corStatus={corStatus}
-                onAbrir={setDemandaAberta}
+              <ListaDemandas
+                demandas={trabalhos}
+                clientes={clientes}
+                nomeCliente={(d) => d.clienteNome || ""}
+                statusLista={status}
                 foco={focoDemandas}
-                ehSocial={ehSocial}
-                onResponder={(alvo, decisao) => setResposta({ alvo, decisao })}
+                vazio="Nenhuma demanda foi liberada para você ainda."
+                acoes={{
+                  detalhes: (d) => setDemandaAberta(d.id),
+                  responder: ehSocial ? (alvo, decisao) => setResposta({ alvo, decisao }) : null,
+                }}
               />
             ) : aba === "cronograma" ? (
               <Calendario itens={agenda} clientes={clientes} podeEditar={ehSocial} onSalvar={acoes.salvarAgenda} onExcluir={acoes.excluirAgenda} />
@@ -317,136 +331,6 @@ export default function PainelEquipe({ dados, onAtualizar, onFecharPrevia }) {
   );
 }
 
-function SeloStatus({ nome, cor }) {
-  return <span className="demand-status-select eq-selo" style={{ borderLeft: "3px solid " + cor }}>{nome || "Sem status"}</span>;
-}
-
-// Mesma tabela do painel do dono, sem edição.
-function Demandas({ trabalhos, corStatus, onAbrir, foco, ehSocial, onResponder }) {
-  const [busca, setBusca] = useState("");
-  const [mostrarFinalizadas, setMostrarFinalizadas] = useState(false);
-  const [mostrarVideos, setMostrarVideos] = useState(false);
-  const [expandidas, setExpandidas] = useState(() => new Set(foco));
-  useEffect(() => {
-    if (foco.length) setExpandidas((atual) => new Set([...atual, ...foco]));
-  }, [foco]);
-  const lista = trabalhos.filter(
-    (d) =>
-      (mostrarFinalizadas || getUrgencia(d).tone !== "done") &&
-      (d.projeto + " " + d.clienteNome).toLowerCase().includes(busca.trim().toLowerCase())
-  );
-  const alternar = (id) => {
-    const novo = new Set(expandidas);
-    if (!novo.delete(id)) novo.add(id);
-    setExpandidas(novo);
-  };
-
-  return (
-    <>
-      <div className="toolbar">
-        <input placeholder="Buscar projeto…" value={busca} onChange={(e) => setBusca(e.target.value)} />
-        <button className="btn-primary" disabled title={BLOQUEADO}><Plus size={15} /> Nova demanda</button>
-      </div>
-      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-dim)", margin: "-6px 0 6px" }}>
-        <input type="checkbox" checked={mostrarFinalizadas} onChange={(e) => setMostrarFinalizadas(e.target.checked)} />
-        Mostrar demandas finalizadas
-      </label>
-      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-dim)", margin: "0 0 12px" }}>
-        <input type="checkbox" checked={mostrarVideos} onChange={(e) => setMostrarVideos(e.target.checked)} />
-        Mostrar vídeos finalizados
-      </label>
-      {lista.length === 0 ? (
-        <div className="empty">{trabalhos.length === 0 ? "Nenhuma demanda foi liberada para você ainda." : "Nenhuma demanda para mostrar."}</div>
-      ) : (
-        <div className="table-scroll"><table>
-          <thead>
-            <tr>
-              <th style={{ width: 22 }}></th>
-              <th style={{ width: 30 }}></th>
-              <th>Projeto</th>
-              <th>Cliente</th>
-              <th>Status</th>
-              <th>Urgência</th>
-              <th>Entrega</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {lista.map((d) => {
-              const urg = getUrgencia(d);
-              const prog = videoProgress(d);
-              const aberta = expandidas.has(d.id);
-              const link = linkSeguro(d.link);
-              // Demanda sem lista de vídeos que espera resposta também abre, com uma linha própria.
-              const semVideos = !prog && videosComStatus([d], [STATUS_AGUARDANDO, STATUS_ALTERACAO]).length > 0;
-              const podeAbrir = !!prog || semVideos || !!d.retornoEm;
-              const linhas = prog
-                ? d.itens.map((v, i) => ({ id: v.id, itemId: v.id, nome: v.nome || "Vídeo " + (i + 1), status: v.status, prazo: v.dataEntrega || d.dataEntrega, link: v.link, retorno: v.retorno, retornoPor: v.retornoPor, retornoEm: v.retornoEm }))
-                : [{ id: d.id, itemId: "", nome: d.projeto, status: d.status, prazo: d.dataEntrega, link: "", retorno: d.retorno, retornoPor: d.retornoPor, retornoEm: d.retornoEm }];
-              return (
-                <React.Fragment key={d.id}>
-                  <tr className={podeAbrir ? "clickable-row" : ""} onClick={() => podeAbrir && alternar(d.id)}>
-                    <td><span className="demand-drag-handle disabled" title={BLOQUEADO}><GripVertical size={14} /></span></td>
-                    <td>{podeAbrir && <span className="expand-btn" title="Ver vídeos">{aberta ? "▾" : "▸"}</span>}</td>
-                    <td className="proj">
-                      {d.projeto || "(sem nome)"}
-                      {prog && <span className="badge badge-neutral" style={{ marginLeft: 8, fontWeight: 500 }}>{prog.done}/{prog.total} vídeos</span>}
-                    </td>
-                    <td>{d.clienteNome || "—"}</td>
-                    <td><SeloStatus nome={d.status} cor={corStatus(d.status)} /></td>
-                    <td><span className={"badge " + TONE_CLASS[urg.tone]}>{urg.label}</span></td>
-                    <td className="mono">{dataCompleta(d.dataEntrega)}</td>
-                    <td onClick={(e) => e.stopPropagation()}>
-                      <div className="row-actions">
-                        {link && <a className="icon-btn" href={link} target="_blank" rel="noopener noreferrer" title="Abrir link"><ExternalLink size={13} /></a>}
-                        <button className="icon-btn" title="Ver detalhes" onClick={() => onAbrir(d.id)}><Eye size={13} /></button>
-                        <button className="icon-btn" disabled title={"Excluir — " + BLOQUEADO}><Trash2 size={13} /></button>
-                      </div>
-                    </td>
-                  </tr>
-                  {aberta && podeAbrir && (
-                    <tr className="video-subrow">
-                      <td colSpan={8}>
-                        <div className="video-sublist">
-                          {linhas.map((v) => {
-                            if (prog && v.status === "Finalizada" && !mostrarVideos) return null;
-                            const linkVideo = linkSeguro(v.link);
-                            const respondivel =
-                              ehSocial && d.status !== "Finalizada" && d.status !== "Standby" && (v.status === STATUS_AGUARDANDO || v.status === STATUS_ALTERACAO);
-                            const alvo = { demandaId: d.id, itemId: v.itemId, nome: v.nome };
-                            return (
-                              <div key={v.id} className="video-subrow-item" style={{ background: `color-mix(in srgb, ${corStatus(v.status)} 14%, transparent)` }}>
-                                <span className="demand-drag-handle disabled" title={BLOQUEADO}><GripVertical size={14} /></span>
-                                <span className="video-subrow-name">{v.nome}</span>
-                                {linkVideo && (
-                                  <a className="btn-ghost eq-acao" href={linkVideo} target="_blank" rel="noopener noreferrer"><ExternalLink size={12} /> Abrir vídeo</a>
-                                )}
-                                <span className="mono">{v.prazo ? dataCurta(v.prazo) : "sem prazo"}</span>
-                                <SeloStatus nome={v.status} cor={corStatus(v.status)} />
-                                {respondivel && (
-                                  <span className="eq-respostas">
-                                    <button className="btn-ghost eq-acao ok" onClick={() => onResponder(alvo, "aprovar")}><Check size={12} /> Aprovar</button>
-                                    <button className="btn-ghost eq-acao ajuste" onClick={() => onResponder(alvo, "alterar")}><Pencil size={12} /> Pedir alteração</button>
-                                  </span>
-                                )}
-                                <Retorno status={v.status} retorno={v.retorno} retornoPor={v.retornoPor} retornoEm={v.retornoEm} />
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </React.Fragment>
-              );
-            })}
-          </tbody>
-        </table></div>
-      )}
-    </>
-  );
-}
-
 function DetalheDemanda({ d, corStatus, onFechar }) {
   const link = linkSeguro(d.link);
   const linhas = [
@@ -467,8 +351,8 @@ function DetalheDemanda({ d, corStatus, onFechar }) {
       {(d.itens || []).length > 0 && (
         <div className="tm-campo">
           <span>Vídeos</span>
-          {d.itens.map((v, i) => (
-            <p className="tm-texto" key={v.id}>{v.nome || "Vídeo " + (i + 1)} — {v.status}</p>
+          {entregasDe(d).map((e) => (
+            <p className="tm-texto" key={e.itemId + e.parte}>{e.nome} — {e.status}</p>
           ))}
         </div>
       )}
@@ -489,7 +373,7 @@ function ResponderVideo({ alvo, decisao, onEnviar, onFechar }) {
     setErro("");
     setEnviando(true);
     try {
-      await onEnviar({ demandaId: alvo.demandaId, itemId: alvo.itemId, decisao, comentario: comentario.trim() });
+      await onEnviar({ demandaId: alvo.demandaId, itemId: alvo.itemId, parte: alvo.parte, decisao, comentario: comentario.trim() });
       onFechar();
     } catch (err) {
       console.error("Falha ao responder o vídeo", err);
@@ -519,15 +403,10 @@ function ResponderVideo({ alvo, decisao, onEnviar, onFechar }) {
 }
 
 const CSS = `
-  .app .video-subrow-item .eq-acao { padding: 5px 10px; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; text-decoration: none; }
-  .app .eq-respostas { display: inline-flex; gap: 6px; flex-wrap: wrap; }
-  .app .video-subrow-item .eq-acao.ok { border-color: #2f7a63; color: #7fdcbe; }
-  .app .video-subrow-item .eq-acao.ajuste { border-color: #8a4046; color: #ff9c93; }
   .app .eq-cadeado { margin-left: auto; opacity: 0.8; }
   .app .rail.collapsed .eq-cadeado { position: absolute; right: 3px; bottom: 3px; width: 9px; height: 9px; }
   .app button:disabled { cursor: default; }
   .app .btn-primary:disabled, .app .btn-ghost:disabled, .app .icon-btn:disabled, .app .icon-circle:disabled { opacity: 0.38; box-shadow: none; transform: none; filter: grayscale(1); }
   .app .eq-quem { margin: 2px 0 0; font-size: 12.5px; color: var(--text-dim); }
   .app .eq-bloqueado { opacity: 0.45; }
-  .app .eq-selo { display: inline-block; white-space: nowrap; }
 `;

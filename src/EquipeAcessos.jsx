@@ -8,7 +8,7 @@ import * as api from "./lib/api.js";
 
 const PAPEIS = {
   editor: { nome: "Editor", resumo: "Vê as demandas que você atribuir e os clientes delas" },
-  social: { nome: "Social media", resumo: "Vê os clientes liberados, monta o cronograma e aprova vídeos" },
+  social: { nome: "Social media", resumo: "Vê os clientes liberados, monta a agenda deles e aprova vídeos" },
 };
 
 function Marcadores({ opcoes, selecionados, onChange, vazio }) {
@@ -209,6 +209,7 @@ function dadosDaPrevia(m, { clientes, demandas, status, materiais, notas, agenda
       projeto: d.projeto,
       clienteNome: clientes.find((c) => c.id === d.clienteId)?.nome || "",
       tipo: d.tipo,
+      temCortes: d.temCortes,
       editor: d.editor,
       status: d.status,
       dataEntrega: d.dataEntrega,

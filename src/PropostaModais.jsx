@@ -20,6 +20,49 @@ function Moldura({ titulo, onFechar, children }) {
 
 const linhaCheck = { display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13.5, textTransform: "none", letterSpacing: 0, color: "var(--text)", margin: "0 0 8px", cursor: "pointer" };
 
+// Quando o cliente só vai responder mais pra frente: a proposta para de avisar até a data.
+export function AdiarFollowUp({ proposta, hoje, disponivel, onConfirmar, onFechar }) {
+  const [data, setData] = useState(proposta.retornoPrevisto || "");
+  const somar = (dias) => {
+    const d = new Date(hoje + "T12:00:00");
+    d.setDate(d.getDate() + dias);
+    return d.toISOString().slice(0, 10);
+  };
+  const anoQueVem = Number(hoje.slice(0, 4)) + 1;
+  const atalhos = [
+    ["Em 30 dias", somar(30)],
+    ["Em 60 dias", somar(60)],
+    ["Janeiro de " + anoQueVem, anoQueVem + "-01-15"],
+  ];
+
+  return (
+    <Moldura titulo="Adiar follow-up" onFechar={onFechar}>
+      <p style={{ marginTop: 0 }}>
+        <b>{proposta.clienteNome}</b> · nº {proposta.numero || "—"}<br />
+        {proposta.titulo}
+      </p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+        {atalhos.map(([nome, valor]) => (
+          <button type="button" key={nome} className={"btn-ghost" + (data === valor ? " active" : "")} aria-pressed={data === valor} onClick={() => setData(valor)}>{nome}</button>
+        ))}
+      </div>
+      <div className="field">
+        <label>Lembrar de novo em</label>
+        <input type="date" value={data} min={somar(1)} onChange={(e) => setData(e.target.value)} />
+      </div>
+      <p className="config-hint">A proposta continua aguardando. O aviso de follow-up só volta nessa data.</p>
+      {!disponivel && <p className="config-hint" style={{ color: "var(--amber)" }}>Para usar, rode a migração 032 no Supabase e recarregue a página.</p>}
+      <div className="modal-actions">
+        {proposta.retornoPrevisto && (
+          <button type="button" className="btn-ghost" style={{ marginRight: "auto" }} onClick={() => onConfirmar("")}>Remover a data</button>
+        )}
+        <button type="button" className="btn-ghost" onClick={onFechar}>Cancelar</button>
+        <button type="button" className="btn-primary" style={{ marginLeft: 0 }} disabled={!disponivel || !data || data <= hoje} onClick={() => onConfirmar(data)}>Salvar</button>
+      </div>
+    </Moldura>
+  );
+}
+
 export function AprovarProposta({ proposta, demandas, transacoes, comPagamento, onConfirmar, onFechar }) {
   const vinc = vinculosDaProposta(proposta, demandas, transacoes);
   const total = Number(proposta.valorTotal) || 0;

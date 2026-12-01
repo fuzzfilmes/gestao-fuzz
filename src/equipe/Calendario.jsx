@@ -10,12 +10,13 @@ const POR_DIA = 3; // quantos itens aparecem dentro do dia antes do "+ mais"
 
 const novoItem = (clienteId, data) => ({ id: "", clienteId, tipo: "postagem", titulo: "", data, hora: "", rede: "", descricao: "", link: "", status: "planejado" });
 
-// Cronograma mensal de postagens, gravações e reuniões.
+// Agenda mensal: postagens, gravações, reuniões e compromissos.
 //  itens       lista de itens do cronograma
 //  clientes    [{id, nome}] disponíveis
 //  clienteId   quando informado, mostra só esse cliente
 //  podeEditar  libera criar, alterar e excluir
-export default function Calendario({ itens, clientes: listaClientes, clienteId, podeEditar, onSalvar, onExcluir }) {
+//  semCliente  permite compromisso sem cliente (só o dono; a equipe não vê esses itens)
+export default function Calendario({ itens, clientes: listaClientes, clienteId, podeEditar, semCliente, onSalvar, onExcluir }) {
   const clientes = [...listaClientes].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   const [mes, setMes] = useState(hojeISO().slice(0, 7));
   const [ocultos, setOcultos] = useState([]);
@@ -42,7 +43,7 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
 
   const mudarMes = (n) => setMes(isoDe(new Date(ano, m - 1 + n, 1)).slice(0, 7));
   const dataPadrao = hoje.startsWith(mes) ? hoje : mes + "-01";
-  const podeCriar = podeEditar && clientes.length > 0;
+  const podeCriar = podeEditar && (clientes.length > 0 || !!semCliente);
   const criar = (data) => { setDiaAberto(""); setAberto(novoItem(clienteId || filtroCliente || (clientes.length === 1 ? clientes[0].id : ""), data)); };
   const abrirItem = (i) => { setDiaAberto(""); setAberto(i); };
   // Em tela estreita os dias ficam pequenos: o toque abre a lista do dia.
@@ -110,7 +111,7 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
                   key={i.id}
                   className={"tm-evento" + (i.status === "concluido" ? " feito" : "")}
                   style={{ "--cor": TIPOS_AGENDA[i.tipo]?.cor }}
-                  title={TIPOS_AGENDA[i.tipo]?.nome + " · " + nomeCliente(i.clienteId) + " · " + i.titulo}
+                  title={[TIPOS_AGENDA[i.tipo]?.nome, nomeCliente(i.clienteId), i.titulo].filter(Boolean).join(" · ")}
                   onClick={(e) => { e.stopPropagation(); if (compacto()) setDiaAberto(d); else abrirItem(i); }}
                 >
                   {rotulo(i)}
@@ -149,6 +150,7 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
           item={aberto}
           clientes={clientes}
           clienteFixo={!!clienteId}
+          semCliente={semCliente}
           nomeCliente={nomeCliente}
           podeEditar={podeEditar}
           onSalvar={onSalvar}
@@ -160,7 +162,7 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
   );
 }
 
-function ItemCronograma({ item, clientes, clienteFixo, nomeCliente, podeEditar, onSalvar, onExcluir, onFechar }) {
+function ItemCronograma({ item, clientes, clienteFixo, semCliente, nomeCliente, podeEditar, onSalvar, onExcluir, onFechar }) {
   const [f, setF] = useState(item);
   const [erro, setErro] = useState("");
   const [salvando, setSalvando] = useState(false);
@@ -176,7 +178,7 @@ function ItemCronograma({ item, clientes, clienteFixo, nomeCliente, podeEditar, 
       await acao();
       onFechar();
     } catch (e) {
-      console.error("Falha no cronograma", e);
+      console.error("Falha na agenda", e);
       setErro(e?.message || "Não consegui salvar.");
       setSalvando(false);
     }
@@ -195,7 +197,7 @@ function ItemCronograma({ item, clientes, clienteFixo, nomeCliente, podeEditar, 
   }
 
   return (
-    <Janela titulo={item.id ? "Editar item" : "Novo item no cronograma"} onFechar={onFechar}>
+    <Janela titulo={item.id ? "Editar item" : "Novo item na agenda"} onFechar={onFechar}>
       <form onSubmit={(e) => { e.preventDefault(); executar(() => onSalvar(f)); }}>
         <div className="tm-tipos" role="radiogroup" aria-label="O que é">
           {Object.entries(TIPOS_AGENDA).map(([k, t]) => (
@@ -211,8 +213,10 @@ function ItemCronograma({ item, clientes, clienteFixo, nomeCliente, podeEditar, 
         </label>
         {!clienteFixo && (
           <label className="tm-campo"><span>Cliente</span>
-            <select value={f.clienteId} onChange={mudar("clienteId")} required>
-              <option value="" disabled>Selecione o cliente…</option>
+            <select value={f.clienteId} onChange={mudar("clienteId")} required={!(semCliente && f.tipo === "compromisso")}>
+              {semCliente && f.tipo === "compromisso"
+                ? <option value="">Sem cliente</option>
+                : <option value="" disabled>Selecione o cliente…</option>}
               {clientes.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
             </select>
           </label>

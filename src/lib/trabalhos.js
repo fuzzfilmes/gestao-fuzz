@@ -14,24 +14,50 @@ export function statusEfetivoDoItem(d, statusItem) {
   return statusItem || "Não iniciada";
 }
 
-// Unidades de trabalho de uma demanda: cada vídeo (ou a própria demanda, se não tiver vídeos).
-// Todos os números do painel são contados por unidade, então mudam a cada vídeo concluído.
+// ---------- Entregas: cada vídeo e, nos Podcasts com cortes, os cortes de cada episódio ----------
+export const ehPodcast = (tipo) => (tipo || "").trim().toLowerCase() === "podcast";
+
+// Cortes guardados de uma demanda que mudou de tipo ficam escondidos e não entram em conta nenhuma.
+export const cortesVisiveis = (d) => ehPodcast(d.tipo) && !!d.temCortes;
+
+export function entregasDe(d) {
+  const lista = [];
+  (d.itens || []).forEach((it, i) => {
+    const nome = it.nome || "Vídeo " + (i + 1);
+    lista.push({
+      itemId: it.id, parte: "video", indice: i, nome, status: it.status || "",
+      prazoProprio: it.dataEntrega || "", dataConclusao: it.dataConclusao || "",
+      link: it.link || "", retorno: it.retorno || "", retornoPor: it.retornoPor || "", retornoEm: it.retornoEm || "",
+    });
+    if (cortesVisiveis(d) && it.cortes) {
+      const c = it.cortes;
+      lista.push({
+        itemId: it.id, parte: "cortes", indice: i, nome: "Cortes — " + nome, status: c.status || "",
+        prazoProprio: c.prazo || "", dataConclusao: c.dataConclusao || "",
+        link: c.link || "", retorno: c.retorno || "", retornoPor: c.retornoPor || "", retornoEm: c.retornoEm || "",
+      });
+    }
+  });
+  return lista;
+}
+
+// Unidades de trabalho de uma demanda: cada entrega (ou a própria demanda, se não tiver vídeos).
+// Todos os números do painel são contados por unidade, então mudam a cada entrega concluída.
 export function unidadesDoTrabalho(d) {
-  const itens = d.itens || [];
-  if (itens.length === 0) {
+  if ((d.itens || []).length === 0) {
     return [{
       status: d.status || "Não iniciada",
       prazo: d.dataEntrega || "",
       conclusao: d.status === "Finalizada" ? d.dataAprovacao || "" : "",
     }];
   }
-  return itens.map((it) => {
-    const status = statusEfetivoDoItem(d, it.status);
+  return entregasDe(d).map((e) => {
+    const status = statusEfetivoDoItem(d, e.status);
     return {
       status,
-      prazo: it.dataEntrega || d.dataEntrega || "",
+      prazo: e.prazoProprio || d.dataEntrega || "",
       conclusao: status === "Finalizada"
-        ? it.dataConclusao || (d.status === "Finalizada" ? d.dataAprovacao : "") || it.dataEntrega || d.dataEntrega || ""
+        ? e.dataConclusao || (d.status === "Finalizada" ? d.dataAprovacao : "") || e.prazoProprio || d.dataEntrega || ""
         : "",
     };
   });
@@ -83,10 +109,10 @@ export const TONE_CLASS = {
 };
 
 export function videoProgress(d) {
-  const itens = d.itens || [];
-  if (itens.length === 0) return null;
-  const done = itens.filter((v) => v.status === "Finalizada").length;
-  return { done, total: itens.length };
+  if ((d.itens || []).length === 0) return null;
+  const entregas = entregasDe(d);
+  const done = entregas.filter((e) => e.status === "Finalizada").length;
+  return { done, total: entregas.length };
 }
 
 export function ehNaoIniciado(st) {
@@ -109,24 +135,81 @@ export function statsDeProducao(demandas) {
   return { emAndamento, atrasado, aguardando };
 }
 
-// Vídeos (ou demandas sem vídeos) que estão num dos status pedidos, pelo status que
+// Entregas (ou demandas sem vídeos) que estão num dos status pedidos, pelo status que
 // aparece na lista. Demandas finalizadas ou em standby ficam de fora.
 export function videosComStatus(demandas, statusAceitos) {
   const lista = [];
   demandas.forEach((d) => {
     if (d.status === "Finalizada" || d.status === "Standby") return;
-    const itens = d.itens || [];
-    if (itens.length === 0) {
+    if ((d.itens || []).length === 0) {
       if (statusAceitos.includes(d.status)) {
-        lista.push({ demanda: d, itemId: "", nome: d.projeto, status: d.status, prazo: d.dataEntrega || "", link: d.link || "", retorno: d.retorno || "", retornoPor: d.retornoPor || "" });
+        lista.push({ demanda: d, itemId: "", parte: "video", nome: d.projeto, status: d.status, prazo: d.dataEntrega || "", link: d.link || "", retorno: d.retorno || "", retornoPor: d.retornoPor || "" });
       }
       return;
     }
-    itens.forEach((it, i) => {
-      if (statusAceitos.includes(it.status)) {
-        lista.push({ demanda: d, itemId: it.id, nome: it.nome || "Vídeo " + (i + 1), status: it.status, prazo: it.dataEntrega || d.dataEntrega || "", link: it.link || d.link || "", retorno: it.retorno || "", retornoPor: it.retornoPor || "" });
+    entregasDe(d).forEach((e) => {
+      if (statusAceitos.includes(e.status)) {
+        lista.push({ demanda: d, itemId: e.itemId, parte: e.parte, nome: e.nome, status: e.status, prazo: e.prazoProprio || d.dataEntrega || "", link: e.link || d.link || "", retorno: e.retorno, retornoPor: e.retornoPor });
       }
     });
   });
   return lista;
+}
+
+// ---------- Status da demanda calculado pelas entregas ----------
+export const STATUS_FINALIZADA = "Finalizada";
+export const STATUS_STANDBY = "Standby";
+
+// null = não há o que calcular (demanda sem vídeos): o status continua escolhido à mão.
+// A mesma regra existe no banco (equipe_status_calculado), usada quando a equipe aprova.
+export function statusCalculado(d) {
+  if ((d.itens || []).length === 0) return null;
+  const lista = entregasDe(d).map((e) => e.status);
+  if (lista.every((s) => s === STATUS_FINALIZADA)) return STATUS_FINALIZADA;
+  if (lista.every(ehNaoIniciado)) return "Não iniciada";
+  const prontas = [STATUS_APROVADO, STATUS_FINALIZADA];
+  if (lista.every((s) => prontas.includes(s))) return STATUS_APROVADO;
+  if (lista.every((s) => s === STATUS_AGUARDANDO || prontas.includes(s))) return STATUS_AGUARDANDO;
+  return "Em andamento";
+}
+
+// Aplica o status calculado. Standby é uma pausa manual e suspende o cálculo.
+export function comStatusCalculado(d, hoje = hojeLocalISO()) {
+  if (d.status === STATUS_STANDBY) return d;
+  const status = statusCalculado(d);
+  if (status === null || status === d.status) return d;
+  const novo = { ...d, status };
+  if (status === STATUS_AGUARDANDO || status === STATUS_FINALIZADA) novo.dataEnvioAprovacao = d.dataEnvioAprovacao || hoje;
+  if (status === STATUS_FINALIZADA) novo.dataAprovacao = d.dataAprovacao || hoje;
+  return novo;
+}
+
+// Altera um campo de um vídeo ou dos cortes dele, cuidando das datas automáticas.
+export function mudarEntrega(d, itemId, parte, campos, hoje = hojeLocalISO()) {
+  const aplicar = (alvo) => {
+    const novo = { ...alvo, ...campos };
+    if ("status" in campos) novo.dataConclusao = campos.status === STATUS_FINALIZADA ? alvo.dataConclusao || hoje : "";
+    return novo;
+  };
+  const itens = (d.itens || []).map((it) => {
+    if (it.id !== itemId) return it;
+    return parte === "cortes" ? { ...it, cortes: aplicar(it.cortes || { status: "Não iniciada" }) } : aplicar(it);
+  });
+  let novo = { ...d, itens };
+  if (campos.status === STATUS_AGUARDANDO || campos.status === STATUS_FINALIZADA) novo.dataEnvioAprovacao = d.dataEnvioAprovacao || hoje;
+  return novo;
+}
+
+// "Finalizar demanda": todas as entregas visíveis de uma vez.
+export function finalizarDemanda(d, hoje = hojeLocalISO()) {
+  let novo = { ...d, status: d.status === STATUS_STANDBY ? "Em andamento" : d.status };
+  entregasDe(d).forEach((e) => {
+    if (e.status !== STATUS_FINALIZADA) novo = mudarEntrega(novo, e.itemId, e.parte, { status: STATUS_FINALIZADA }, hoje);
+  });
+  return {
+    ...novo,
+    status: STATUS_FINALIZADA,
+    dataEnvioAprovacao: novo.dataEnvioAprovacao || hoje,
+    dataAprovacao: novo.dataAprovacao || hoje,
+  };
 }

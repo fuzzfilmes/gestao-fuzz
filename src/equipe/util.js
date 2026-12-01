@@ -4,6 +4,7 @@ export const TIPOS_AGENDA = {
   postagem: { nome: "Postagem", cor: "#e8536f", descricao: "Legenda e observações" },
   gravacao: { nome: "Gravação", cor: "#d9a441", descricao: "Local, horário e o que gravar" },
   reuniao: { nome: "Reunião", cor: "#7aa7f0", descricao: "Pauta e participantes" },
+  compromisso: { nome: "Compromisso", cor: "#9b87c4", descricao: "Local e detalhes" },
 };
 
 export function nomeStatusAgenda(tipo, status) {

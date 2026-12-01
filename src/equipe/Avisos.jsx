@@ -2,7 +2,7 @@ import React from "react";
 import { CSS_EQUIPE } from "./estilo.js";
 import { TIPOS_AGENDA, avisosDoCronograma, dataCurta } from "./util.js";
 
-// Lista da tela inicial com o que vem do cronograma.
+// Lista da tela inicial com o que vem da agenda.
 export default function AvisosCronograma({ itens, clientes, onAbrir }) {
   const { pendentes, hoje, proximos } = avisosDoCronograma(itens);
   const nomeCliente = (id) => clientes.find((c) => c.id === id)?.nome || "";
@@ -15,7 +15,7 @@ export default function AvisosCronograma({ itens, clientes, onAbrir }) {
   return (
     <div className="tm">
       <style>{CSS_EQUIPE}</style>
-      {grupos.length === 0 && <div className="tm-vazio">Nada no cronograma para hoje nem para os próximos 7 dias.</div>}
+      {grupos.length === 0 && <div className="tm-vazio">Nada na agenda para hoje nem para os próximos 7 dias.</div>}
       {grupos.map((g) => (
         <div key={g.titulo}>
           <div className={"tm-grupo " + g.classe}>{g.titulo}</div>

@@ -44,7 +44,7 @@ export default function FichaClienteEquipe({ cliente: c, agenda, ehSocial, acoes
         </div>
 
         <div className="field">
-          <label>Cronograma mensal</label>
+          <label>Agenda mensal</label>
           <button className="btn-ghost" style={{ width: "100%" }} onClick={() => setCronograma(true)}>
             <IconeCalendario size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />Postagens, gravações e reuniões ({agenda.length})
           </button>
@@ -82,7 +82,7 @@ export default function FichaClienteEquipe({ cliente: c, agenda, ehSocial, acoes
         </div>
 
         {cronograma && (
-          <Janela titulo={"Cronograma · " + c.nome} larga onFechar={() => setCronograma(false)}>
+          <Janela titulo={"Agenda · " + c.nome} larga onFechar={() => setCronograma(false)}>
             <Calendario itens={agenda} clientes={[c]} clienteId={c.id} podeEditar={ehSocial} onSalvar={acoes.salvarAgenda} onExcluir={acoes.excluirAgenda} />
           </Janela>
         )}

@@ -176,6 +176,7 @@ function demandaToRow(d) {
     data_aprovacao: n(d.dataAprovacao),
     link: d.link || "",
     observacoes: d.observacoes || "",
+    ...(d.temCortes !== undefined && { tem_cortes: !!d.temCortes }),
     ordem: Number.isFinite(d.ordem) ? d.ordem : 0,
   };
 }
@@ -189,6 +190,8 @@ function itemToRow(demandaId, it, ordem) {
     data_conclusao: n(it.dataConclusao),
     // só envia o link quando a coluna existe no banco (migração 028)
     ...(it.link !== undefined && { link: it.link }),
+    // cortes do episódio (migração 030): um objeto { status, link, prazo, … } ou null
+    ...(it.cortes !== undefined && { cortes: it.cortes }),
     ordem,
   };
 }
@@ -205,6 +208,7 @@ function demandaFromRow(r, itensByDemanda) {
     dataEnvioAprovacao: r.data_envio_aprovacao || "",
     dataAprovacao: r.data_aprovacao || "",
     link: r.link,
+    temCortes: r.tem_cortes === undefined ? undefined : !!r.tem_cortes,
     retorno: r.retorno || "",
     retornoPor: r.retorno_por || "",
     retornoEm: r.retorno_em || "",
@@ -217,6 +221,7 @@ function demandaFromRow(r, itensByDemanda) {
       dataEntrega: it.data_entrega || "",
       dataConclusao: it.data_conclusao || "",
       link: it.link === undefined ? undefined : it.link || "",
+      cortes: it.cortes === undefined ? undefined : it.cortes || null,
       // retorno da aprovação: gravado só pelo banco, aqui é apenas leitura
       retorno: it.retorno || "",
       retornoPor: it.retorno_por || "",
@@ -240,18 +245,40 @@ export async function listDemandas() {
     .map((r) => demandaFromRow(r, itensByDemanda))
     .sort((a, b) => (a.ordem || 0) - (b.ordem || 0));
 }
+// Como syncRows, mas nas linhas que já existiam grava só as colunas que mudaram. Assim,
+// salvar uma tela um pouco desatualizada não desfaz o que a equipe acabou de responder.
+async function syncRowsParcial(table, prevList, nextList, toRow) {
+  const prevMap = new Map(prevList.map((r) => [r.id, r]));
+  const nextIds = new Set(nextList.map((r) => r.id));
+  const toDelete = prevList.filter((r) => !nextIds.has(r.id)).map((r) => r.id);
+  if (toDelete.length) {
+    throwIfError(await supabase.from(table).delete().in("id", toDelete));
+  }
+  const novas = nextList.filter((item) => !prevMap.has(item.id));
+  if (novas.length) {
+    throwIfError(await supabase.from(table).upsert(novas.map(toRow)));
+  }
+  for (const item of nextList) {
+    const antes = prevMap.get(item.id);
+    if (!antes || antes === item) continue;
+    const velha = toRow(antes);
+    const nova = toRow(item);
+    const mudou = Object.fromEntries(Object.entries(nova).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(velha[k])));
+    if (Object.keys(mudou).length) {
+      throwIfError(await supabase.from(table).update(mudou).eq("id", item.id));
+    }
+  }
+}
+
 export async function syncDemandas(prevList, nextList) {
-  await syncRows("demandas", prevList, nextList, demandaToRow);
+  await syncRowsParcial("demandas", prevList, nextList, demandaToRow);
   const prevMap = new Map(prevList.map((d) => [d.id, d]));
   for (const d of nextList) {
     const prevItens = prevMap.get(d.id)?.itens || [];
     const nextItens = d.itens || [];
-    await syncRows(
-      "demanda_itens",
-      prevItens,
-      nextItens,
-      (it) => itemToRow(d.id, it, nextItens.indexOf(it))
-    );
+    // A posição na lista também é uma coluna: reordenar atualiza só "ordem".
+    const comPosicao = (lista) => lista.map((it, i) => ({ ...it, _ordem: i }));
+    await syncRowsParcial("demanda_itens", comPosicao(prevItens), comPosicao(nextItens), (it) => itemToRow(d.id, it, it._ordem));
   }
 }
 
@@ -272,6 +299,8 @@ function propostaToRow(p) {
     // colunas da migração 029: só são enviadas quando existem no banco
     ...(p.dados !== undefined && { dados: p.dados }),
     ...(p.demandaId !== undefined && { demanda_id: n(p.demandaId) }),
+    // coluna da migração 032
+    ...(p.retornoPrevisto !== undefined && { retorno_previsto: n(p.retornoPrevisto) }),
   };
 }
 function propostaFromRow(r) {
@@ -288,6 +317,7 @@ function propostaFromRow(r) {
     status: r.status,
     dados: r.dados === undefined ? undefined : r.dados,
     demandaId: r.demanda_id === undefined ? undefined : r.demanda_id || "",
+    retornoPrevisto: r.retorno_previsto === undefined ? undefined : r.retorno_previsto || "",
   };
 }
 export async function listPropostas() {
@@ -846,17 +876,22 @@ export async function listAgendaCliente() {
   const res = await supabase.from("agenda_cliente").select("*").order("data");
   throwIfError(res);
   return res.data.map((r) => ({
-    id: r.id, clienteId: r.cliente_id, tipo: r.tipo, titulo: r.titulo, data: r.data, hora: r.hora,
+    id: r.id, clienteId: r.cliente_id || "", tipo: r.tipo, titulo: r.titulo, data: r.data, hora: r.hora,
     rede: r.rede, descricao: r.descricao, link: r.link, status: r.status, autorNome: r.autor_nome,
   }));
 }
 export async function salvarAgenda(i) {
   const row = {
-    cliente_id: i.clienteId, tipo: i.tipo, titulo: i.titulo.trim(), data: i.data, hora: i.hora || "",
+    cliente_id: i.clienteId || null, tipo: i.tipo, titulo: i.titulo.trim(), data: i.data, hora: i.hora || "",
     rede: i.rede || "", descricao: i.descricao || "", link: (i.link || "").trim(), status: i.status || "planejado",
   };
   const q = supabase.from("agenda_cliente");
-  throwIfError(await (i.id ? q.update(row).eq("id", i.id) : q.insert(row)));
+  const res = await (i.id ? q.update(row).eq("id", i.id) : q.insert(row));
+  // Compromisso sem cliente depende da migração 032.
+  if (res.error && (res.error.code === "23502" || res.error.code === "23514")) {
+    throw new Error("Para salvar compromissos sem cliente, rode a migração 032 no Supabase.");
+  }
+  throwIfError(res);
 }
 export async function excluirAgenda(id) {
   throwIfError(await supabase.from("agenda_cliente").delete().eq("id", id));
