@@ -5,6 +5,7 @@ import { MENU, FERRAMENTAS } from "./equipe/menu.js";
 import SinoAvisos from "./equipe/Sino.jsx";
 import Relatorios from "./relatorios/Relatorios.jsx";
 import Metas from "./relatorios/Metas.jsx";
+import { dinheiroDoMes } from "./lib/metas.js";
 import { AlternarVisao, ListaClientes, CamposCliente } from "./equipe/Clientes.jsx";
 import { linkSeguro } from "./equipe/util.js";
 import EquipeAcessos from "./EquipeAcessos.jsx";
@@ -345,6 +346,12 @@ function faturadoDoMes(list, mes) {
   return list
     .filter((t) => receitaFaturada(t) && mesRef(t.dataNotaEmitida) === mes)
     .reduce((s, t) => s + (parseFloat(t.valor) || 0), 0);
+}
+
+// O que conta para a meta: as notas do mês e o que entrou em dinheiro (que não tem nota).
+// Para imposto, vale sempre faturadoDoMes (só notas).
+function faturadoParaMeta(list, mes) {
+  return faturadoDoMes(list, mes) + dinheiroDoMes(list, mes);
 }
 
 function vencimentoTributosDoMes(mes) {
@@ -2395,9 +2402,10 @@ export default function App() {
     const despesasFixas = despesas.filter((t) => t.natureza === "Fixa").reduce((s, t) => s + num(t.valor), 0);
     const despesasVariaveis = totalDespesas - despesasFixas;
     const faturado = faturadoDoMes(list, mes);
+    const faturadoMeta = faturadoParaMeta(list, mes);
     // Resultado: mesma conta da tela Financeiro (receitas do mês − despesas do mês).
     const margem = totalReceita - totalDespesas;
-    return { mes, totalReceita, faturado, recebido, aReceber: totalReceita - recebido, totalDespesas, despesasFixas, despesasVariaveis, margem };
+    return { mes, totalReceita, faturado, faturadoMeta, recebido, aReceber: totalReceita - recebido, totalDespesas, despesasFixas, despesasVariaveis, margem };
   }
 
   const financeStats = useMemo(() => {
@@ -2437,8 +2445,8 @@ export default function App() {
       key: "meta-financeira",
       label: metaFin > 0 ? "da meta financeira do mês" : "faturado no mês",
       display: metaFin > 0
-        ? Math.round((financeStatsMes.faturado / metaFin) * 100) + "%"
-        : (hideValues ? "R$ ••••" : "R$ " + financeStatsMes.faturado.toLocaleString("pt-BR", { minimumFractionDigits: 0 })),
+        ? Math.round((financeStatsMes.faturadoMeta / metaFin) * 100) + "%"
+        : (hideValues ? "R$ ••••" : "R$ " + financeStatsMes.faturadoMeta.toLocaleString("pt-BR", { minimumFractionDigits: 0 })),
     });
     const metaNovos = parseFloat(metasClientesNovos[monthAnchor]) || 0;
     items.push({
@@ -3635,7 +3643,7 @@ export default function App() {
               metas={metas}
               metasAnuais={metasAnuais}
               metasClientesNovos={metasClientesNovos}
-              faturadoDoMes={(m) => faturadoDoMes(transacoes, m)}
+              faturadoDoMes={(m) => faturadoParaMeta(transacoes, m)}
               transacoes={transacoes}
               propostas={proposals}
               clientes={clients}

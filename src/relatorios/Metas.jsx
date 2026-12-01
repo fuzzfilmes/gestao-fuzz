@@ -1,7 +1,7 @@
 import React from "react";
 import { Check, ChevronLeft, ChevronRight, Settings, X } from "lucide-react";
 import { CSS_RELATORIOS } from "./estilo.js";
-import { caminhoDaMeta, mesAMes, resumoDoAno } from "../lib/metas.js";
+import { caminhoDaMeta, dinheiroDoMes, mesAMes, resumoDoAno } from "../lib/metas.js";
 import { somaMeses } from "../lib/relatorios.js";
 
 const MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
@@ -30,6 +30,7 @@ export default function Metas({ mes, onMudarMes, hoje, metas, metasAnuais, metas
   const encerrado = mes < mesAtual;
   const caminho = caminhoDaMeta({ mes, falta, transacoes, propostas });
   const comNotas = faturado + caminho.aFaturar;
+  const emDinheiro = dinheiroDoMes(transacoes, mes);
 
   const linhas = mesAMes({ ano, mesAtual, metas, faturadoDoMes });
   const doAno = resumoDoAno(linhas, mesAtual, metasAnuais[ano]);
@@ -81,7 +82,10 @@ export default function Metas({ mes, onMudarMes, hoje, metas, metasAnuais, metas
           ) : (
             <p className="rl-estado">Sem meta definida para este mês.</p>
           )}
-          <p className="rl-nota">Faturado é a soma das notas emitidas no mês.</p>
+          <p className="rl-nota">
+            Conta as notas emitidas no mês e o dinheiro com data no mês.
+            {emDinheiro > 0 ? " Neste mês: " + brl(faturado - emDinheiro) + " em notas e " + brl(emDinheiro) + " em dinheiro." : ""}
+          </p>
         </div>
 
         {meta > 0 && falta > 0 && !encerrado && (

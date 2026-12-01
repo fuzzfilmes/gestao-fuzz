@@ -1,7 +1,14 @@
 // Cálculos da tela Metas. Funções puras, sem React.
-// "Faturado" é sempre pela nota emitida: quem chama entrega a função faturadoDoMes.
+// "Faturado" para a meta = notas emitidas no mês + recebimentos em dinheiro com data no mês.
+// Quem chama entrega essa soma na função faturadoDoMes. O imposto continua só sobre as notas.
 
 const num = (v) => parseFloat(v) || 0;
+
+export function dinheiroDoMes(transacoes, mes) {
+  return transacoes
+    .filter((t) => t.tipo === "Receita" && t.tipoReceita !== "Retirada de Reserva" && t.formaPagamento === "Dinheiro" && (t.data || "").slice(0, 7) === mes)
+    .reduce((s, t) => s + num(t.valor), 0);
+}
 
 export function mesesDoAno(ano) {
   return Array.from({ length: 12 }, (_, i) => ano + "-" + String(i + 1).padStart(2, "0"));
