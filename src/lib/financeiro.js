@@ -40,6 +40,21 @@ export function ehINSS(t) {
   return t.tipo === "Despesa" && (/\binss\b/i.test(t.categoria || "") || (t.id || "").startsWith("inss_"));
 }
 
+// "Pago" quer dizer que o dinheiro já entrou ou saiu. No mês atual (e nos futuros) o caixa soma
+// tudo que está pago, com qualquer data: o saldo não muda sozinho na virada do mês.
+// Um mês passado mostra o acumulado até o fim dele.
+export function entraNoCaixa(t, mes, mesAtual) {
+  return t.statusPagamento === "Pago" && (mes >= mesAtual || mesDe(t.data) <= mes);
+}
+
+export function calcularCaixa(transacoes, mes, mesAtual) {
+  return round2(
+    transacoes
+      .filter((t) => entraNoCaixa(t, mes, mesAtual))
+      .reduce((s, t) => s + (t.tipo === "Receita" ? num(t.valor) : -num(t.valor)), 0)
+  );
+}
+
 // Retorna tudo que a tela Financeiro mostra para o mês selecionado.
 //  transacoes     lista completa
 //  mes            "AAAA-MM"

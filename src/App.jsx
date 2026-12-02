@@ -18,7 +18,7 @@ import ModalDemanda from "./demandas/ModalDemanda.jsx";
 import { AprovarProposta, RecusarProposta, EditarProposta, AdiarFollowUp } from "./PropostaModais.jsx";
 import { FORMAS_PAGAMENTO, vinculosDaProposta } from "./lib/propostas.js";
 import Janela from "./equipe/Janela.jsx";
-import { calcularPainelFinanceiro, ehEmDinheiro, CATEGORIA_SEM } from "./lib/financeiro.js";
+import { calcularPainelFinanceiro, calcularCaixa, entraNoCaixa, ehEmDinheiro, CATEGORIA_SEM } from "./lib/financeiro.js";
 import { Film, Users, Plus, Pencil, Trash2, X, AlertTriangle, Clock, CheckCircle2, PauseCircle, ExternalLink, Archive, FileText, Calculator, CheckCircle, DollarSign, Settings, LayoutGrid, ChevronLeft, ChevronRight, GripVertical, Target, Search, Bell, CreditCard, TrendingUp, Wallet, Eye, EyeOff, Camera, Image as ImageIcon, Home, Wrench, Package, LogOut, Download, Copy, Calendar, FileSignature, Filter, StickyNote, PiggyBank, MessageCircle, NotebookText, MoreHorizontal } from "lucide-react";
 import { PROPOSTA_HTML, CALCULADORA_HTML, CONTRATO_HTML } from "./embeddedTools.js";
 import { supabase } from "./lib/supabaseClient.js";
@@ -2590,27 +2590,19 @@ export default function App() {
   const ordenarLancamentos = (list) =>
     [...list].sort((a, b) => ordemPorStatus(a) - ordemPorStatus(b) || (a.data || "").localeCompare(b.data || "") || (a.descricao || "").localeCompare(b.descricao || "", "pt-BR"));
 
-  function computeSaldoAcumulado(ateMes) {
-    const num = (v) => parseFloat(v) || 0;
-    return transacoes.reduce((acc, t) => {
-      if (t.statusPagamento !== "Pago") return acc;
-      if (mesRef(t.data) > ateMes) return acc;
-      return acc + (t.tipo === "Receita" ? num(t.valor) : -num(t.valor));
-    }, 0);
-  }
-  const saldoAcumulado = useMemo(() => computeSaldoAcumulado(monthAnchor), [transacoes, monthAnchor]);
+  const mesDeHoje = mesRef(todayISO());
+  const saldoAcumulado = useMemo(() => calcularCaixa(transacoes, monthAnchor, mesDeHoje), [transacoes, monthAnchor, mesDeHoje]);
 
   function computeReservaAcumulada(ateMes) {
     const num = (v) => parseFloat(v) || 0;
     return transacoes.reduce((acc, t) => {
-      if (t.statusPagamento !== "Pago") return acc;
-      if (mesRef(t.data) > ateMes) return acc;
+      if (!entraNoCaixa(t, ateMes, mesDeHoje)) return acc;
       if (t.tipo === "Despesa" && t.categoria === CATEGORIA_DESPESA_RESERVA) return acc + num(t.valor);
       if (t.tipo === "Receita" && t.tipoReceita === TIPO_RECEITA_RETIRADA_RESERVA) return acc - num(t.valor);
       return acc;
     }, 0);
   }
-  const reservaAcumulada = useMemo(() => computeReservaAcumulada(monthAnchor), [transacoes, monthAnchor]);
+  const reservaAcumulada = useMemo(() => computeReservaAcumulada(monthAnchor), [transacoes, monthAnchor, mesDeHoje]);
 
   function computeReservaDoMes(mes) {
     const num = (v) => parseFloat(v) || 0;
@@ -3332,9 +3324,9 @@ export default function App() {
                   {/* A conta do mês */}
                   <div className="fz-hero">
                     <div className="fz-card fz-hero-card">
-                      <div className="fz-label">{ehMesAtual ? "Caixa hoje" : "Caixa acumulado"}</div>
+                      <div className="fz-label">{monthAnchor < mesRef(hojeISO) ? "Caixa acumulado" : "Caixa hoje"}</div>
                       <div className={"fz-big" + (p.caixaHoje < 0 ? " neg" : "")}>{brl(p.caixaHoje)}</div>
-                      <div className="fz-hint">Saldo acumulado até {fmtDM(ehMesAtual ? hojeISO : p.fimMes)}</div>
+                      <div className="fz-hint">{monthAnchor < mesRef(hojeISO) ? "Saldo acumulado até " + fmtDM(p.fimMes) : "Tudo o que está marcado como pago"}</div>
                     </div>
                     <span className="fz-op">+</span>
                     <div className="fz-card fz-hero-card">
