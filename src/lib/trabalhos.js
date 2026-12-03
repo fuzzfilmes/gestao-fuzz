@@ -173,9 +173,17 @@ export function statusCalculado(d) {
   return "Em andamento";
 }
 
-// Aplica o status calculado. Standby é uma pausa manual e suspende o cálculo.
+// Todas as entregas que ainda faltam (fora as finalizadas e as aprovadas) estão em Standby.
+// Nesse caso a demanda inteira fica em Standby, como se tivesse sido pausada à mão.
+export function todasParadas(d) {
+  const faltam = entregasDe(d).map((e) => e.status).filter((s) => s !== STATUS_FINALIZADA && s !== STATUS_APROVADO);
+  return faltam.length > 0 && faltam.every((s) => s === STATUS_STANDBY);
+}
+
+// Aplica o status calculado. Standby é uma pausa e suspende o cálculo.
 export function comStatusCalculado(d, hoje = hojeLocalISO()) {
   if (d.status === STATUS_STANDBY) return d;
+  if (todasParadas(d)) return { ...d, status: STATUS_STANDBY };
   const status = statusCalculado(d);
   if (status === null || status === d.status) return d;
   const novo = { ...d, status };
@@ -197,7 +205,28 @@ export function mudarEntrega(d, itemId, parte, campos, hoje = hojeLocalISO()) {
   });
   let novo = { ...d, itens };
   if (campos.status === STATUS_AGUARDANDO || campos.status === STATUS_FINALIZADA) novo.dataEnvioAprovacao = d.dataEnvioAprovacao || hoje;
+  // Standby acompanha os vídeos: entra quando o último que faltava para, e sai quando algum volta a andar.
+  if ("status" in campos) {
+    if (d.status === STATUS_STANDBY && todasParadas(d) && !todasParadas(novo)) novo.status = statusCalculado(novo) || "Em andamento";
+    else if (d.status !== STATUS_STANDBY && todasParadas(novo)) novo.status = STATUS_STANDBY;
+  }
   return novo;
+}
+
+// "Retomar": se a pausa veio dos vídeos, os vídeos em Standby voltam a andar; senão só a demanda.
+export function retomarDemanda(d) {
+  let novo = d;
+  if (todasParadas(d)) {
+    novo = {
+      ...d,
+      itens: (d.itens || []).map((it) => ({
+        ...it,
+        status: it.status === STATUS_STANDBY ? "Em andamento" : it.status,
+        ...(cortesVisiveis(d) && it.cortes?.status === STATUS_STANDBY ? { cortes: { ...it.cortes, status: "Em andamento" } } : {}),
+      })),
+    };
+  }
+  return { ...novo, status: statusCalculado(novo) || "Em andamento" };
 }
 
 // "Finalizar demanda": todas as entregas visíveis de uma vez.

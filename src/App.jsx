@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { statusEfetivoDoItem, unidadesDoTrabalho, urgenciaDaUnidade, getUrgencia, videoProgress, TONE_CLASS, ehNaoIniciado, statsDeProducao, comStatusCalculado, statusCalculado, mudarEntrega, finalizarDemanda } from "./lib/trabalhos.js";
+import { statusEfetivoDoItem, unidadesDoTrabalho, urgenciaDaUnidade, getUrgencia, videoProgress, TONE_CLASS, ehNaoIniciado, statsDeProducao, comStatusCalculado, statusCalculado, mudarEntrega, retomarDemanda, finalizarDemanda } from "./lib/trabalhos.js";
 import { APP_CSS } from "./appStyle.js";
 import { MENU, FERRAMENTAS } from "./equipe/menu.js";
 import SinoAvisos from "./equipe/Sino.jsx";
@@ -1864,7 +1864,7 @@ export default function App() {
   }
 
   function pausarDemanda(demanda, pausar) {
-    trocarDemanda(demanda.id, (d) => ({ ...d, status: pausar ? "Standby" : statusCalculado(d) || "Em andamento" }));
+    trocarDemanda(demanda.id, (d) => (pausar ? { ...d, status: "Standby" } : retomarDemanda(d)));
   }
 
   function confirmarFinalizacao(demandId) {
@@ -2835,7 +2835,7 @@ export default function App() {
                   <div className="home-quick-actions">
                     <button className="btn-ghost" onClick={() => { setTab("demandas"); setDemandForm(emptyDemand()); }}><Plus size={14} />Nova demanda</button>
                     <button className="btn-ghost" onClick={() => { setTab("clientes"); setClientForm(emptyClient()); }}><Plus size={14} />Novo cliente</button>
-                    <button className="btn-ghost" onClick={() => { setTab("financeiro"); setTransacaoForm(emptyTransacao("Despesa")); }}><Plus size={14} />Nova despesa</button>
+                    <button className="btn-ghost" onClick={() => { setTab("financeiro"); setTransacaoForm({ ...emptyTransacao("Despesa"), data: todayISO() }); }}><Plus size={14} />Nova despesa</button>
                     <button className="btn-ghost" onClick={abrirGeradorNovo}><Plus size={14} />Nova proposta</button>
                   </div>
                 </div>
@@ -3315,7 +3315,7 @@ export default function App() {
                       <button className="fz-btn fz-btn-in" onClick={() => setTransacaoForm({ ...emptyTransacao("Receita"), categoria: tiposProducao[0] || "", tipoReceita: tiposReceita[0] || "", data: monthAnchor + "-05" })}>
                         <Plus size={15} /> Receita
                       </button>
-                      <button className="fz-btn fz-btn-out" onClick={() => setTransacaoForm({ ...emptyTransacao("Despesa"), data: monthAnchor + "-05" })}>
+                      <button className="fz-btn fz-btn-out" onClick={() => setTransacaoForm({ ...emptyTransacao("Despesa"), data: todayISO() })}>
                         <span className="fz-minus">−</span> Despesa
                       </button>
                     </div>

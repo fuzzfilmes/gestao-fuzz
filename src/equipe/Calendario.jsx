@@ -15,7 +15,7 @@ const novoItem = (clienteId, data) => ({ id: "", clienteId, tipo: "postagem", ti
 //  clientes    [{id, nome}] disponíveis
 //  clienteId   quando informado, mostra só esse cliente
 //  podeEditar  libera criar, alterar e excluir
-//  semCliente  permite compromisso sem cliente (só o dono; a equipe não vê esses itens)
+//  semCliente  permite item sem cliente, de qualquer tipo (só o dono; a equipe não vê esses itens)
 export default function Calendario({ itens, clientes: listaClientes, clienteId, podeEditar, semCliente, onSalvar, onExcluir }) {
   const clientes = [...listaClientes].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   const [mes, setMes] = useState(hojeISO().slice(0, 7));
@@ -213,8 +213,8 @@ function ItemCronograma({ item, clientes, clienteFixo, semCliente, nomeCliente, 
         </label>
         {!clienteFixo && (
           <label className="tm-campo"><span>Cliente</span>
-            <select value={f.clienteId} onChange={mudar("clienteId")} required={!(semCliente && f.tipo === "compromisso")}>
-              {semCliente && f.tipo === "compromisso"
+            <select value={f.clienteId} onChange={mudar("clienteId")} required={!semCliente}>
+              {semCliente
                 ? <option value="">Sem cliente</option>
                 : <option value="" disabled>Selecione o cliente…</option>}
               {clientes.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}

@@ -5,7 +5,7 @@ import { BotaoLink, ChipStatus, Formulario, useMenu } from "./Controles.jsx";
 import { estiloStatus, prazoCurto } from "./cores.js";
 import { CSS_DEMANDAS } from "./estilo.js";
 import {
-  comStatusCalculado, cortesVisiveis, ehPodcast, entregasDe, mudarEntrega, statusCalculado,
+  comStatusCalculado, cortesVisiveis, ehPodcast, entregasDe, mudarEntrega, retomarDemanda, statusCalculado,
   STATUS_AGUARDANDO, STATUS_APROVADO, STATUS_FINALIZADA, STATUS_STANDBY,
 } from "../lib/trabalhos.js";
 
@@ -128,7 +128,7 @@ export default function ModalDemanda({ form, setForm, existe, onSalvar, onExclui
               <span className="dm-modal-status" style={estiloStatus(statusMostrado, statusLista)}>
                 <i aria-hidden="true" />
                 {emPausa ? "Standby · em pausa" : statusMostrado + (calculado ? " · calculado pelos vídeos" : "")}
-                {emPausa && <button type="button" onClick={() => setForm({ ...form, status: statusCalculado(form) || "Em andamento" })}>Retomar</button>}
+                {emPausa && <button type="button" onClick={() => setForm(retomarDemanda(form))}>Retomar</button>}
               </span>
             )}
           </div>
