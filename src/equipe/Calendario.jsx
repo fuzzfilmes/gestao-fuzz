@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ExternalLink, Plus } from "lucide-react";
 import Janela from "./Janela.jsx";
 import { CSS_EQUIPE } from "./estilo.js";
-import { TIPOS_AGENDA, MESES, nomeStatusAgenda, isoDe, hojeISO, dataCurta, linkSeguro } from "./util.js";
+import { TIPOS_AGENDA, TIPO_ENTREGA, MESES, nomeStatusAgenda, isoDe, hojeISO, dataCurta, linkSeguro } from "./util.js";
 
 const SEMANA = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
@@ -16,7 +16,11 @@ const novoItem = (clienteId, data) => ({ id: "", clienteId, tipo: "postagem", ti
 //  clienteId   quando informado, mostra só esse cliente
 //  podeEditar  libera criar, alterar e excluir
 //  semCliente  permite item sem cliente, de qualquer tipo (só o dono; a equipe não vê esses itens)
-export default function Calendario({ itens, clientes: listaClientes, clienteId, podeEditar, semCliente, onSalvar, onExcluir }) {
+//  entregas    itens vindos do painel de demandas (só leitura); onAbrirEntrega(demandaId) abre a demanda
+export default function Calendario({ itens: itensAgenda, entregas, onAbrirEntrega, clientes: listaClientes, clienteId, podeEditar, semCliente, onSalvar, onExcluir }) {
+  const itens = entregas ? [...itensAgenda, ...entregas] : itensAgenda;
+  const tipos = entregas ? { ...TIPOS_AGENDA, entrega: TIPO_ENTREGA } : TIPOS_AGENDA;
+  const situacao = (i) => i.situacao || nomeStatusAgenda(i.tipo, i.status);
   const clientes = [...listaClientes].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   const [mes, setMes] = useState(hojeISO().slice(0, 7));
   const [ocultos, setOcultos] = useState([]);
@@ -45,7 +49,7 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
   const dataPadrao = hoje.startsWith(mes) ? hoje : mes + "-01";
   const podeCriar = podeEditar && (clientes.length > 0 || !!semCliente);
   const criar = (data) => { setDiaAberto(""); setAberto(novoItem(clienteId || filtroCliente || (clientes.length === 1 ? clientes[0].id : ""), data)); };
-  const abrirItem = (i) => { setDiaAberto(""); setAberto(i); };
+  const abrirItem = (i) => { setDiaAberto(""); if (i.entrega) onAbrirEntrega?.(i.demandaId); else setAberto(i); };
   // Em tela estreita os dias ficam pequenos: o toque abre a lista do dia.
   const compacto = () => (grade.current?.clientWidth || 0) < 620;
   function clicarDia(d) {
@@ -83,7 +87,7 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
       </div>
 
       <div className="tm-legenda">
-        {Object.entries(TIPOS_AGENDA).map(([k, t]) => (
+        {Object.entries(tipos).map(([k, t]) => (
           <button key={k} className={ocultos.includes(k) ? "off" : ""} onClick={() => setOcultos(ocultos.includes(k) ? ocultos.filter((x) => x !== k) : [...ocultos, k])}>
             <i className="tm-ponto" style={{ background: t.cor }} />{t.nome}
           </button>
@@ -110,8 +114,8 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
                 <button
                   key={i.id}
                   className={"tm-evento" + (i.status === "concluido" ? " feito" : "")}
-                  style={{ "--cor": TIPOS_AGENDA[i.tipo]?.cor }}
-                  title={[TIPOS_AGENDA[i.tipo]?.nome, nomeCliente(i.clienteId), i.titulo].filter(Boolean).join(" · ")}
+                  style={{ "--cor": tipos[i.tipo]?.cor }}
+                  title={[tipos[i.tipo]?.nome, nomeCliente(i.clienteId), i.titulo].filter(Boolean).join(" · ")}
                   onClick={(e) => { e.stopPropagation(); if (compacto()) setDiaAberto(d); else abrirItem(i); }}
                 >
                   {rotulo(i)}
@@ -130,10 +134,10 @@ export default function Calendario({ itens, clientes: listaClientes, clienteId, 
           {!porDia[diaAberto] && <div className="tm-vazio">Nada neste dia.</div>}
           {(porDia[diaAberto] || []).map((i) => (
             <button key={i.id} className="tm-linha" onClick={() => abrirItem(i)}>
-              <i className="tm-ponto" style={{ background: TIPOS_AGENDA[i.tipo]?.cor }} />
+              <i className="tm-ponto" style={{ background: tipos[i.tipo]?.cor }} />
               <span className="tm-linha-corpo">
                 {i.titulo}
-                <span className="tm-linha-sub">{[TIPOS_AGENDA[i.tipo]?.nome, i.hora, nomeCliente(i.clienteId), nomeStatusAgenda(i.tipo, i.status)].filter(Boolean).join(" · ")}</span>
+                <span className="tm-linha-sub">{[tipos[i.tipo]?.nome, i.hora, nomeCliente(i.clienteId), situacao(i)].filter(Boolean).join(" · ")}</span>
               </span>
             </button>
           ))}

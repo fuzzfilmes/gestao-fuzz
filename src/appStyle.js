@@ -785,6 +785,10 @@ export const APP_CSS = `
         .btn-receita { background: var(--green); color: #0d2a0f; }
         .btn-ghost:hover { background: rgba(255,255,255,0.07); border-color: rgba(255,255,255,0.18); }
         .btn-danger { background: var(--red); color: #2a0a07; border: none; padding: 9px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .parcelas-datas { margin-top: 10px; }
+        .parcelas-datas-grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-height: 220px; overflow-y: auto; padding: 2px; }
+        .parcela-data { display: flex; flex-direction: column; gap: 3px; }
+        .parcela-data span { font-size: 11.5px; color: var(--text-dim); }
         .lock-note { font-size: 11.5px; color: var(--text-dim); margin-top: 4px; display: flex; gap: 5px; align-items: center; }
         .video-item-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
         .video-item-row input.video-item-link { flex: 1 0 100%; font-size: 12px; padding: 6px 8px; }

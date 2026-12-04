@@ -7,6 +7,9 @@ export const TIPOS_AGENDA = {
   compromisso: { nome: "Compromisso", cor: "#9b87c4", descricao: "Local e detalhes" },
 };
 
+// Não é um tipo que se cria na agenda: aparece sozinho, vindo do painel de demandas.
+export const TIPO_ENTREGA = { nome: "Entrega", cor: "#4fb08a", descricao: "" };
+
 export function nomeStatusAgenda(tipo, status) {
   if (status === "agendado") return "Agendado";
   if (status === "concluido") return tipo === "postagem" ? "Publicado" : "Concluído";

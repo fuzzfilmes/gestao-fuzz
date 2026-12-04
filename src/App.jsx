@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { statusEfetivoDoItem, unidadesDoTrabalho, urgenciaDaUnidade, getUrgencia, videoProgress, TONE_CLASS, ehNaoIniciado, statsDeProducao, comStatusCalculado, statusCalculado, mudarEntrega, retomarDemanda, finalizarDemanda } from "./lib/trabalhos.js";
+import { statusEfetivoDoItem, unidadesDoTrabalho, urgenciaDaUnidade, getUrgencia, videoProgress, TONE_CLASS, ehNaoIniciado, statsDeProducao, comStatusCalculado, statusCalculado, mudarEntrega, retomarDemanda, finalizarDemanda, entregasParaAgenda } from "./lib/trabalhos.js";
 import { APP_CSS } from "./appStyle.js";
 import { MENU, FERRAMENTAS } from "./equipe/menu.js";
 import SinoAvisos from "./equipe/Sino.jsx";
@@ -876,6 +876,8 @@ export default function App() {
   });
   const [monthAnchor, setMonthAnchor] = useState(mesRef(todayISO()));
   const [parcelasInput, setParcelasInput] = useState(1);
+  // Datas escolhidas à mão para as parcelas de uma receita (índice da parcela → data). As demais seguem o mês.
+  const [datasParcelas, setDatasParcelas] = useState({});
   const [repeticaoFreq, setRepeticaoFreq] = useState("mensal");
   const [metas, setMetas] = useState({});
   const [metasAnuais, setMetasAnuais] = useState({});
@@ -934,6 +936,7 @@ export default function App() {
   const [equipeErro, setEquipeErro] = useState("");
   const [materiais, setMateriais] = useState([]);
   const [agendaCliente, setAgendaCliente] = useState([]);
+  const entregasNaAgenda = useMemo(() => entregasParaAgenda(demands), [demands]);
   const [recadosRows, setRecadosRows] = useState([]);
   const [colabErro, setColabErro] = useState("");
   const [cronogramaAberto, setCronogramaAberto] = useState(null); // null | { clienteId } (cronograma de um cliente)
@@ -1475,7 +1478,7 @@ export default function App() {
     return d.toISOString().slice(0, 10);
   }
 
-  function saveTransacao(t, parcelas, frequencia) {
+  function saveTransacao(t, parcelas, frequencia, datas) {
     const exists = transacoes.some((x) => x.id === t.id);
     if (!exists && parcelas && parcelas > 1 && t.data) {
       const grupoId = "grp_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
@@ -1486,7 +1489,7 @@ export default function App() {
           ...t,
           id: "t_" + Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 5),
           valor: valorFormatado,
-          data: addPeriodoToDate(t.data, i, frequencia || "mensal"),
+          data: (i > 0 && datas && datas[i]) || addPeriodoToDate(t.data, i, frequencia || "mensal"),
           parcelaGrupoId: grupoId,
           parcelaAtual: i + 1,
           parcelaTotal: parcelas,
@@ -1501,6 +1504,7 @@ export default function App() {
     }
     setTransacaoForm(null);
     setParcelasInput(1);
+    setDatasParcelas({});
     setRepeticaoFreq("mensal");
   }
 
@@ -2962,6 +2966,8 @@ export default function App() {
               {colabErro && <p className="config-hint" style={{ color: "var(--amber)" }}>Para salvar itens, rode a migração 025 no Supabase e recarregue a página.</p>}
               <Calendario
                 itens={agendaCliente}
+                entregas={entregasNaAgenda}
+                onAbrirEntrega={(id) => { const d = demands.find((x) => x.id === id); if (d) setDemandForm(d); }}
                 clientes={clientesAtivos}
                 podeEditar
                 semCliente
@@ -4558,6 +4564,8 @@ export default function App() {
         >
           <Calendario
             itens={agendaCliente}
+            entregas={entregasNaAgenda}
+            onAbrirEntrega={(id) => { const d = demands.find((x) => x.id === id); if (d) { setCronogramaAberto(null); setDemandForm(d); } }}
             clientes={cronogramaAberto.clienteId ? clients.filter((c) => c.id === cronogramaAberto.clienteId) : clientesAtivos}
             clienteId={cronogramaAberto.clienteId || undefined}
             podeEditar
@@ -4696,7 +4704,7 @@ export default function App() {
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>
               {transacoes.some((t) => t.id === transacaoForm.id) ? "Editar transação" : "Nova " + transacaoForm.tipo.toLowerCase()}
-              <X size={18} style={{ cursor: "pointer" }} onClick={() => { setTransacaoForm(null); setParcelasInput(1); setRepeticaoFreq("mensal"); }} />
+              <X size={18} style={{ cursor: "pointer" }} onClick={() => { setTransacaoForm(null); setParcelasInput(1); setDatasParcelas({}); setRepeticaoFreq("mensal"); }} />
             </h3>
             {(() => {
               const tipoSelect = (
@@ -4859,6 +4867,24 @@ export default function App() {
                     Serão criadas {parcelasInput} transações mensais de R$ {(parseFloat(transacaoForm.valor) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2 })} cada (total R$ {((parseFloat(transacaoForm.valor) || 0) * parcelasInput).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}), a partir do vencimento acima.
                   </div>
                 )}
+                {parcelasInput > 1 && transacaoForm.data && (
+                  <div className="parcelas-datas">
+                    <label>Data de pagamento de cada parcela</label>
+                    <div className="parcelas-datas-grade">
+                      {Array.from({ length: parcelasInput - 1 }, (_, k) => k + 1).map((i) => (
+                        <div className="parcela-data" key={i}>
+                          <span>{i + 1}ª parcela</span>
+                          <input
+                            type="date"
+                            value={datasParcelas[i] || addPeriodoToDate(transacaoForm.data, i, "mensal")}
+                            onChange={(e) => setDatasParcelas({ ...datasParcelas, [i]: e.target.value })}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <p className="config-hint">A 1ª parcela usa o vencimento acima. As outras começam mês a mês e você pode mudar a data de qualquer uma.</p>
+                  </div>
+                )}
               </div>
             )}
             <div className="grid2">
@@ -4894,11 +4920,11 @@ export default function App() {
               <textarea value={transacaoForm.observacoes} onChange={(e) => setTransacaoForm({ ...transacaoForm, observacoes: e.target.value })} />
             </div>
             <div className="modal-actions">
-              <button className="btn-ghost" onClick={() => { setTransacaoForm(null); setParcelasInput(1); setRepeticaoFreq("mensal"); }}>Cancelar</button>
+              <button className="btn-ghost" onClick={() => { setTransacaoForm(null); setParcelasInput(1); setDatasParcelas({}); setRepeticaoFreq("mensal"); }}>Cancelar</button>
               <button
                 className="btn-primary"
                 style={{ marginLeft: 0 }}
-                onClick={() => saveTransacao({ ...transacaoForm, valor: transacaoForm.valor || "0" }, parcelasInput, transacaoForm.tipo === "Despesa" ? repeticaoFreq : "mensal")}
+                onClick={() => saveTransacao({ ...transacaoForm, valor: transacaoForm.valor || "0" }, parcelasInput, transacaoForm.tipo === "Despesa" ? repeticaoFreq : "mensal", transacaoForm.tipo === "Receita" ? datasParcelas : null)}
               >
                 Salvar
               </button>
