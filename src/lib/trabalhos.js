@@ -64,24 +64,30 @@ export function unidadesDoTrabalho(d) {
 }
 
 // Entregas das demandas como itens da agenda. Cada vídeo (ou corte) com prazo próprio fica no
-// seu dia; os que seguem o prazo da demanda ficam juntos num item só. Quem não tem prazo nenhum
-// não aparece. Demandas sem vídeos viram um item no prazo da demanda.
+// seu dia; os que seguem o prazo da demanda ficam juntos num item só. Vídeo aprovado ou
+// finalizado vira item à parte, marcado como concluído. Quem não tem prazo nenhum não
+// aparece. Demandas sem vídeos viram um item no prazo da demanda.
 export function entregasParaAgenda(demandas) {
   const itens = [];
   demandas.forEach((d) => {
     const unidades = (d.itens || []).length === 0
       ? [{ nome: "", data: d.dataEntrega || "", status: d.status || "Não iniciada" }]
       : entregasDe(d).map((e) => ({ nome: e.nome, data: e.prazoProprio || d.dataEntrega || "", status: statusEfetivoDoItem(d, e.status) }));
-    const porData = {};
-    unidades.filter((u) => u.data).forEach((u) => (porData[u.data] = porData[u.data] || []).push(u));
-    const datas = Object.keys(porData).sort();
-    datas.forEach((data) => {
-      const grupo = porData[data];
+    const feita = (u) => u.status === STATUS_FINALIZADA || u.status === STATUS_APROVADO;
+    const grupos = {};
+    unidades.filter((u) => u.data).forEach((u) => {
+      const chave = u.data + "|" + (feita(u) ? "1" : "0");
+      (grupos[chave] = grupos[chave] || []).push(u);
+    });
+    const chaves = Object.keys(grupos).sort();
+    chaves.forEach((chave) => {
+      const grupo = grupos[chave];
+      const [data, feito] = chave.split("|");
       const nomes = grupo.map((u) => u.nome).filter(Boolean);
-      const todos = datas.length === 1 && grupo.length === unidades.length;
+      const todos = chaves.length === 1 && grupo.length === unidades.length;
       const status = [...new Set(grupo.map((u) => u.status))];
       itens.push({
-        id: "entrega:" + d.id + ":" + data,
+        id: "entrega:" + d.id + ":" + chave,
         entrega: true,
         demandaId: d.id,
         clienteId: d.clienteId || "",
@@ -89,7 +95,7 @@ export function entregasParaAgenda(demandas) {
         titulo: todos || nomes.length === 0 ? d.projeto || "Demanda" : (d.projeto || "Demanda") + " — " + nomes.join(", "),
         data,
         hora: "",
-        status: status.every((x) => x === STATUS_FINALIZADA) ? "concluido" : "planejado",
+        status: feito === "1" ? "concluido" : "planejado",
         situacao: status.join(" / "),
       });
     });
